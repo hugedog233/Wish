@@ -697,7 +697,7 @@ private fun ExpeditionSection(
     summaryRow: NoteRow?,
     now: Long,
 ) {
-    val finishedCount = expeditions.count { it.finished || it.finishAt <= now }
+    val finishedCount = expeditions.count { it.isDone(now) }
     val allDone = summaryRow?.done == true || finishedCount == expeditions.size
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -745,10 +745,13 @@ private fun ExpeditionGrid(expeditions: List<Expedition>, now: Long) {
     }
 }
 
+private fun Expedition.isDone(now: Long): Boolean =
+    finished || (finishAt?.let { it <= now } == true)
+
 @Composable
 private fun ExpeditionCell(expedition: Expedition, now: Long) {
     val state = rememberRemoteImageState(expedition.iconUrl)
-    val finished = expedition.finished || expedition.finishAt <= now
+    val finished = expedition.isDone(now)
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -786,7 +789,11 @@ private fun ExpeditionCell(expedition: Expedition, now: Long) {
             }
         }
         Text(
-            text = if (finished) "已完成" else formatRemaining(expedition.finishAt - now),
+            text = when {
+                finished -> "已完成"
+                expedition.finishAt == null -> "进行中"
+                else -> formatRemaining(expedition.finishAt - now)
+            },
             style = MiuixTheme.textStyles.footnote2,
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             maxLines = 1,

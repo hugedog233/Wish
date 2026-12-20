@@ -15,7 +15,7 @@ data class NoteRow(
 @Serializable
 data class Expedition(
     val iconUrl: String,
-    val finishAt: Long,
+    val finishAt: Long? = null,
     val finished: Boolean,
     val name: String? = null,
 )

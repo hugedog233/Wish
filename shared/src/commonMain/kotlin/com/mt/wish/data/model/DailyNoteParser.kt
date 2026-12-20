@@ -167,12 +167,12 @@ object DailyNoteParser {
             val obj = element.jsonObjectOrNull() ?: return@mapNotNull null
             val icon = obj.str("avatar_side_icon") ?: return@mapNotNull null
             val status = obj.str("status")
-            val remained = obj.longOrString("remained_time") ?: 0L
-            val finished = status == "Finished" || remained <= 0L && status == null
+            val remained = obj.longOrString("remained_time")
+            val finished = status == "Finished" || (status == null && remained != null && remained <= 0L)
             Expedition(
                 iconUrl = icon,
-                finishAt = fetchedAt + remained * 1000,
-                finished = finished || status == "Finished",
+                finishAt = remained?.let { fetchedAt + it.coerceAtLeast(0L) * 1000 },
+                finished = finished,
             )
         }
     }

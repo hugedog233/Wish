@@ -30,6 +30,7 @@ import com.mt.wish.data.net.Signer
 import com.mt.wish.data.model.Region
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -86,6 +87,23 @@ class DailyNoteParserTest {
         assertTrue(note.rows.any { it.label == "洞天宝钱" && it.text == "1200 / 2400" })
         assertTrue(note.rows.any { it.label == "参量质变仪" })
         assertTrue(note.rows.any { it.label == "探索派遣" && it.text == "0 / 1 已完成" })
+    }
+
+    @Test
+    fun ongoingExpeditionWithoutRemainedTimeIsNotFinished() {
+        val json = """
+            {"retcode":0,"message":"OK","data":{
+              "max_expedition_num":5,
+              "expeditions":[{"status":"Ongoing","avatar_side_icon":"https://example.com/a.png"}]
+            }}
+        """.trimIndent()
+        val fetchedAt = 1_000_000L
+        val data = DailyNoteParser.parseResponse(json)
+        val note = DailyNoteParser.parseDailyNote(Game.GENSHIN, data, fetchedAt = fetchedAt)
+        val expedition = note.expeditions.single()
+        assertFalse(expedition.finished)
+        assertNull(expedition.finishAt)
+        assertFalse(note.rows.any { it.label == "探索派遣" && it.done == true })
     }
 
     @Test
