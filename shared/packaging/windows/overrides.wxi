@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Include xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <CustomAction
+      Id="WishCleanUserData"
+      Directory="SystemFolder"
+      ExeCommand="cmd.exe /c rd /s /q &quot;%USERPROFILE%\.wish&quot; &quot;%USERPROFILE%\.java\.userPrefs\com\mt\wish&quot; &amp; reg delete &quot;HKCU\Software\JavaSoft\Prefs\com\mt\wish&quot; /f"
+      Execute="deferred"
+      Impersonate="yes"
+      Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom
+        Action="WishCleanUserData"
+        After="RemoveFiles"
+        Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+  </Fragment>
+</Include>

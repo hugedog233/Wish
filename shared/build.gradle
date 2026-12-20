@@ -1,0 +1,193 @@
+import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
+    id 'org.jetbrains.kotlin.multiplatform'
+    id 'com.android.kotlin.multiplatform.library'
+    id 'org.jetbrains.kotlin.plugin.compose'
+    id 'org.jetbrains.kotlin.plugin.serialization'
+    id 'org.jetbrains.compose'
+    id 'com.google.devtools.ksp'
+}
+
+def wishVersionName = libs.versions.wish.version.name.get()
+def desktopVersionSourceDir = layout.buildDirectory.dir('generated/wishVersion/desktopMain/kotlin')
+def generateDesktopWishVersion = tasks.register('generateDesktopWishVersion') {
+    outputs.dir(desktopVersionSourceDir)
+    doLast {
+        def packageDir = new File(desktopVersionSourceDir.get().asFile, 'com/mt/wish')
+        packageDir.mkdirs()
+        new File(packageDir, 'WishVersion.kt').text =
+            "package com.mt.wish\n\ninternal const val WISH_APP_VERSION: String = \"${wishVersionName}\"\n"
+    }
+}
+
+kotlin {
+    // AGP 9 KMP Android library target: commonMain UI + logic is shared across platforms.
+    android {
+        namespace = 'com.mt.wish.shared'
+        compileSdk {
+            version = release(37) {
+                minorApiLevel = 2
+            }
+        }
+        minSdk = libs.versions.minSdk.get().toInteger()
+        withHostTest {}
+        androidResources {
+            // Multiplatform Android libraries disable Android resource processing by default;
+            // Compose resources under commonMain/composeResources need it to enter the APK.
+            enable = true
+        }
+    }
+
+    jvm('desktop') {
+        compilerOptions {
+            // Miuix 0.9.5 artifacts are compiled for JVM 21; desktop packaging (jpackage) uses JDK 21+.
+            jvmTarget = JvmTarget.JVM_21
+        }
+    }
+
+    [iosArm64(), iosSimulatorArm64()].forEach { iosTarget ->
+        iosTarget.binaries.framework {
+            baseName = 'Shared'
+            isStatic = true
+        }
+    }
+
+    sourceSets {
+        commonMain.dependencies {
+            implementation libs.compose.runtime
+            implementation libs.compose.foundation
+            implementation libs.compose.ui
+            implementation compose.components.resources
+
+            implementation libs.miuix.ui
+            implementation libs.miuix.glass
+            implementation libs.miuix.material
+            implementation libs.miuix.blur
+            implementation libs.miuix.preference
+            implementation libs.miuix.icons.symbol
+            implementation libs.miuix.squircle
+            implementation libs.miuix.nav
+
+            implementation libs.kotlinx.coroutines.core
+            implementation libs.kotlinx.serialization.json
+            implementation libs.ktor.client.core
+            implementation libs.qrose
+
+            // KMP storage: Room 3 for records. MMKV is mobile-only (see mobileMain).
+            api libs.androidx.room3.runtime
+            api libs.androidx.sqlite.bundled
+        }
+        commonTest.dependencies {
+            implementation libs.kotlin.test
+            implementation libs.kotlinx.coroutines.test
+        }
+        androidHostTest {
+            dependsOn commonTest
+        }
+        // Shared by Android and iOS: MMKV settings switches live here because mmkv-kmp publishes
+        // Android and iOS artifacts only.
+        mobileMain {
+            dependsOn commonMain
+            dependencies {
+                api libs.mmkv.kmp
+            }
+        }
+        androidMain {
+            dependsOn mobileMain
+            dependencies {
+                implementation libs.kotlinx.coroutines.android
+                implementation libs.ktor.client.okhttp
+                implementation libs.androidx.activity.compose
+            }
+        }
+        iosMain {
+            dependsOn mobileMain
+            dependencies {
+                implementation libs.ktor.client.darwin
+            }
+        }
+        iosArm64Main {
+            dependsOn iosMain
+        }
+        iosSimulatorArm64Main {
+            dependsOn iosMain
+        }
+        desktopMain {
+            kotlin.srcDir(desktopVersionSourceDir)
+        }
+        desktopMain.dependencies {
+            implementation compose.desktop.currentOs
+            implementation libs.ktor.client.okhttp
+        }
+    }
+}
+
+compose.resources {
+    packageOfResClass = 'com.mt.wish.resources'
+    publicResClass = true
+}
+
+compose.desktop {
+    application {
+        mainClass = 'com.mt.wish.MainKt'
+        buildTypes {
+            release {
+                proguard {
+                    isEnabled().set(true)
+                    getVersion().set('7.10.0')
+                    getObfuscate().set(true)
+                    getOptimize().set(true)
+                    getJoinOutputJars().set(true)
+                    configurationFiles.from(project.file('proguard-rules.pro'))
+                }
+            }
+        }
+        nativeDistributions {
+            // Desktop builds are host-specific: Dmg on macOS, Exe on Windows, Deb on Linux.
+            targetFormats(TargetFormat.Dmg, TargetFormat.Exe, TargetFormat.Deb)
+            packageName = 'Wish'
+            // Keep the installer version in sync with wish-version-name (1.0.0; jpackage needs >=1).
+            packageVersion = "${wishVersionName}"
+            // jpackage resource-dir overrides: Linux postrm cleanup and Windows WiX uninstall action.
+            appResourcesRootDir.set(project.layout.projectDirectory.dir('packaging'))
+            if (!System.getProperty('os.name').toLowerCase().contains('mac')) {
+                licenseFile.set(project.file('packaging/EULA.txt'))
+            }
+            // Extra JDK modules required by Preferences/SQLite/OkHttp in the jlink runtime
+            // (output of `./gradlew :shared:suggestRuntimeModules`).
+            modules('java.instrument', 'java.management', 'java.prefs', 'jdk.unsupported')
+            macOS {
+                bundleID = 'com.mt.wish'
+                minimumSystemVersion = '11.0'
+                iconFile.set(project.file('icons/Wish.icns'))
+            }
+            windows {
+                menu = true
+                shortcut = true
+                perUserInstall = true
+                upgradeUuid = '8a3c4b2e-5f6d-4e7a-9b1c-2d3e4f5a6b7c'
+                iconFile.set(project.file('icons/Wish.ico'))
+            }
+            linux {
+                menuGroup = 'Utility'
+                shortcut = true
+                iconFile.set(project.file('icons/Wish.png'))
+            }
+        }
+    }
+}
+
+dependencies {
+    add("kspAndroid", libs.androidx.room3.compiler)
+    add("kspIosArm64", libs.androidx.room3.compiler)
+    add("kspIosSimulatorArm64", libs.androidx.room3.compiler)
+    add("kspDesktop", libs.androidx.room3.compiler)
+}
+
+tasks.configureEach {
+    if (name in ['compileKotlinDesktop', 'kspKotlinDesktop', 'compileTestKotlinDesktop', 'kspTestKotlinDesktop']) {
+        dependsOn(generateDesktopWishVersion)
+    }
+}

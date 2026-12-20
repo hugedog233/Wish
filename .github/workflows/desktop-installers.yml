@@ -1,0 +1,84 @@
+name: Build desktop installers
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Build EXE
+        shell: pwsh
+        run: |
+          .\gradlew.bat :shared:packageReleaseExe --no-daemon --stacktrace
+      - name: Sign and collect installer
+        shell: pwsh
+        env:
+          WISH_PFX_BASE64: ${{ secrets.WISH_WINDOWS_PFX_BASE64 }}
+          WISH_PFX_PASSWORD: ${{ secrets.WISH_WINDOWS_PFX_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Select-String -Path 'gradle/libs.versions.toml' -Pattern 'wish-version-name\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $out = 'release-artifacts'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $exe = Get-ChildItem 'shared/build/compose/binaries/main-release/exe' -Filter '*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { throw 'EXE installer was not produced.' }
+          if ($env:WISH_PFX_BASE64) {
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+              Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+            if (-not $signtool) {
+              $signtool = (Get-Command signtool.exe -ErrorAction SilentlyContinue).Source
+            }
+            if (-not $signtool) { throw 'signtool.exe was not found.' }
+            $pfx = Join-Path $env:RUNNER_TEMP 'wish-windows.pfx'
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WISH_PFX_BASE64))
+            & $signtool sign /fd SHA256 /f $pfx /p $env:WISH_PFX_PASSWORD $exe.FullName
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for $($exe.FullName)" }
+            Remove-Item $pfx -Force
+          }
+          Copy-Item $exe.FullName (Join-Path $out "Wish_v${version}_release.exe")
+          Get-ChildItem $out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wish-windows
+          path: release-artifacts/*
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fakeroot dpkg-dev
+      - name: Build DEB
+        run: |
+          chmod +x gradlew
+          ./gradlew :shared:packageReleaseDeb --no-daemon --stacktrace
+      - name: Collect installer
+        run: |
+          version=$(sed -n 's/^wish-version-name = "\([^"]*\)"/\1/p' gradle/libs.versions.toml | head -1)
+          mkdir -p release-artifacts
+          deb=$(find shared/build/compose/binaries/main-release/deb -maxdepth 1 -name '*.deb' | head -1)
+          if [ -z "$deb" ]; then
+            echo "DEB installer was not produced." >&2
+            exit 1
+          fi
+          cp "$deb" "release-artifacts/Wish_v${version}_release.deb"
+          ls -lh release-artifacts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wish-linux
+          path: release-artifacts/*

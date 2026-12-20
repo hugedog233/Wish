@@ -1,0 +1,167 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.plugin.compose'
+    id 'org.jetbrains.kotlin.plugin.serialization'
+}
+
+def versionNameFromCatalog = libs.versions.wish.version.name.get()
+
+// Release signing is local and never committed: the keystore lives at Key/WishKey.jks (`Key/` and
+// *.jks are gitignored) and credentials come from the gitignored local properties file or the
+// environment. Missing credentials fail a release build instead of producing an unsigned APK.
+def signingProperties = new Properties()
+def signingPropertiesFile = rootProject.file('local' + '.properties')
+if (signingPropertiesFile.exists()) {
+    signingPropertiesFile.withInputStream { signingProperties.load(it) }
+}
+def signingValue = { String property, String environmentName ->
+    def fromLocal = signingProperties.getProperty(property, '').trim()
+    def fromEnvironment = (System.getenv(environmentName) ?: '').trim()
+    return fromLocal ?: fromEnvironment
+}
+def releaseStoreFileName = signingValue('wish.signing.storeFile', 'WISH_SIGNING_STORE_FILE') ?: 'Key/WishKey.jks'
+def releaseStorePassword = signingValue('wish.signing.storePassword', 'WISH_SIGNING_STORE_PASSWORD')
+def releaseKeyAlias = signingValue('wish.signing.keyAlias', 'WISH_SIGNING_KEY_ALIAS')
+def releaseKeyPassword = signingValue('wish.signing.keyPassword', 'WISH_SIGNING_KEY_PASSWORD')
+
+def releaseSigningMissing = []
+if (!releaseStorePassword) {
+    releaseSigningMissing << 'wish.signing.storePassword'
+}
+if (!releaseKeyAlias) {
+    releaseSigningMissing << 'wish.signing.keyAlias'
+}
+if (!releaseKeyPassword) {
+    releaseSigningMissing << 'wish.signing.keyPassword'
+}
+def releaseStoreFile = rootProject.file(releaseStoreFileName)
+def releaseSigningError = null
+if (!releaseSigningMissing.isEmpty()) {
+    releaseSigningError = "Release signing is not configured: set ${releaseSigningMissing.join(', ')} " +
+            "in the local properties file (or the matching WISH_SIGNING_* environment variables)."
+} else if (!releaseStoreFile.isFile()) {
+    releaseSigningError = "Release keystore not found at ${releaseStoreFileName} " +
+            "(set wish.signing.storeFile or place Key/WishKey.jks)."
+}
+
+def versionCodeFrom(String name) {
+    def parts = (name =~ /^(\d+)\.(\d+)\.(\d+)$/)
+    if (!parts.matches()) {
+        throw new GradleException("wish-version-name must be MAJOR.MINOR.PATCH, got '${name}'")
+    }
+    def major = parts[0][1].toInteger()
+    def minor = parts[0][2].toInteger()
+    def patch = parts[0][3].toInteger()
+    return major * 10000 + minor * 100 + patch
+}
+
+android {
+    compileSdk = libs.versions.compileSdk.get().toInteger()
+    compileSdkMinor = libs.versions.compileSdkMinor.get().toInteger()
+    namespace = 'com.mt.wish'
+
+    defaultConfig {
+        applicationId "com.mt.wish"
+        minSdk = libs.versions.minSdk.get().toInteger()
+        targetSdk = libs.versions.compileSdk.get().toInteger()
+        versionName versionNameFromCatalog
+        versionCode versionCodeFrom(versionNameFromCatalog)
+        vectorDrawables.useSupportLibrary = true
+        ndk {
+            abiFilters "arm64-v8a"
+        }
+    }
+
+    signingConfigs {
+        release {
+            // Left empty when credentials are absent so the variant still has a signing config;
+            // checkReleaseSigning below turns that state into a readable failure.
+            if (releaseSigningError == null) {
+                storeFile releaseStoreFile
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            debuggable = true
+            minifyEnabled = false
+            applicationIdSuffix = ".debug"
+        }
+        release {
+            debuggable = false
+            minifyEnabled = true
+            shrinkResources = true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig = signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_25
+        targetCompatibility JavaVersion.VERSION_25
+    }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+
+    lint {
+        abortOnError = true
+    }
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+}
+
+// Customize the APK file name: Wish_v<versionName>_<buildType>.apk (e.g. Wish_v1.0.0_release.apk).
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        variant.outputs.forEach { output ->
+            def buildType = variant.buildType ?: variant.name
+            output.outputFileName.set("Wish_v${output.versionName.get()}_${buildType}.apk")
+        }
+    }
+}
+
+// A release without local signing credentials must fail before packaging instead of producing an
+// unsigned or debug-signed APK that cannot be upgraded over once shipped.
+tasks.register('checkReleaseSigning') {
+    doLast {
+        if (releaseSigningError != null) {
+            throw new GradleException(releaseSigningError)
+        }
+    }
+}
+
+tasks.configureEach { task ->
+    if (task.name == 'preReleaseBuild' || task.name == 'validateSigningRelease') {
+        task.dependsOn 'checkReleaseSigning'
+    }
+}
+
+dependencies {
+    implementation project(':shared')
+
+    implementation libs.androidx.core.ktx
+    implementation libs.androidx.activity.compose
+    implementation libs.kotlinx.coroutines.android
+    implementation libs.kotlinx.serialization.json
+
+    testImplementation libs.junit
+}
+
+tasks.withType(Test).configureEach {
+    testLogging {
+        events "started", "passed", "failed", "skipped"
+        exceptionFormat = "full"
+    }
+    maxParallelForks = 1
+}

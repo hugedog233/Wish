@@ -1,0 +1,33 @@
+#!/bin/sh
+# Wish Debian postrm override: remove per-user app data when the package is
+# actually removed or purged, but keep it untouched on upgrades.
+
+set -e
+
+cleanup_user_data() {
+    [ -f /etc/passwd ] || return 0
+    home_dirs=""
+    if [ -n "${SUDO_USER:-}" ]; then
+        sudo_home=$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6 || true)
+        [ -n "$sudo_home" ] && home_dirs="$sudo_home"
+    fi
+    for home in $home_dirs /root $(awk -F: '$3 >= 1000 && $3 < 65534 && $6 ~ /^\// { print $6 }' /etc/passwd 2>/dev/null); do
+        [ -n "$home" ] || continue
+        [ -d "$home" ] || continue
+        rm -rf "$home/.wish" "$home/.java/.userPrefs/com/mt/wish" 2>/dev/null || true
+    done
+}
+
+case "$1" in
+    remove|purge)
+        cleanup_user_data
+        ;;
+    upgrade|failed-upgrade|abort-install|abort-upgrade|disappear)
+        ;;
+    *)
+        echo "postrm called with unknown argument \`$1'" >&2
+        exit 1
+        ;;
+esac
+
+exit 0
