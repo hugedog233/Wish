@@ -140,4 +140,51 @@ class AppUpdateTest {
             api.parseRelease("not json", AppVersion.parse("0.1.0")!!),
         )
     }
+
+    @Test
+    fun betaChannelPicksHighestPreReleaseFromReleaseList() {
+        val api = AppUpdateApi()
+        val body = """
+            [
+              {
+                "tag_name": "v0.2.0",
+                "body": "稳定版",
+                "html_url": "https://github.com/hugedog233/Wish/releases/tag/v0.2.0",
+                "draft": false,
+                "prerelease": false,
+                "assets": [
+                  {"name":"Wish-0.2.0.apk","size":100,"browser_download_url":"https://github.com/hugedog233/Wish/releases/download/v0.2.0/Wish-0.2.0.apk"}
+                ]
+              },
+              {
+                "tag_name": "v0.3.0-beta.1",
+                "body": "测试版",
+                "html_url": "https://github.com/hugedog233/Wish/releases/tag/v0.3.0-beta.1",
+                "draft": false,
+                "prerelease": true,
+                "assets": [
+                  {"name":"Wish-0.3.0-beta.1.apk","size":200,"browser_download_url":"https://github.com/hugedog233/Wish/releases/download/v0.3.0-beta.1/Wish-0.3.0-beta.1.apk"}
+                ]
+              },
+              {
+                "tag_name": "v0.4.0-beta.1",
+                "body": "草稿",
+                "html_url": "",
+                "draft": true,
+                "prerelease": true,
+                "assets": []
+              }
+            ]
+        """.trimIndent()
+        val result = api.parseReleases(body, AppVersion.parse("0.1.0")!!, UpdatePlatform.ANDROID)
+        val available = assertIs<AppUpdateCheckResult.Available>(result)
+        assertEquals("0.3.0-beta.1", available.info.versionName)
+        assertTrue(available.info.isPreRelease)
+        assertEquals("0.3.0-beta.1#beta", available.info.promptKey)
+        assertEquals(200L, available.info.fileSize)
+        assertEquals(
+            AppUpdateCheckResult.UpToDate,
+            api.parseReleases(body, AppVersion.parse("0.4.0")!!, UpdatePlatform.ANDROID),
+        )
+    }
 }

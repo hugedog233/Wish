@@ -20,11 +20,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.mt.wish.data.WishRepository
+import com.mt.wish.data.model.GachaArchive
 import com.mt.wish.data.model.GachaPools
 import com.mt.wish.data.model.GachaProfile
 import com.mt.wish.data.model.GachaStatsCalculator
 import com.mt.wish.data.model.Game
 import com.mt.wish.data.model.PoolStats
+import com.mt.wish.data.model.Profile
 import com.mt.wish.ui.components.TrackPageOverlay
 import com.mt.wish.ui.components.WishEmptyState
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
@@ -55,26 +57,27 @@ fun GachaScreen(
 ) {
     val gachaProfiles by repository.gachaProfiles.collectAsState()
     val accountProfiles by repository.profiles.collectAsState()
-    val nameByGpid = remember(accountProfiles) {
-        accountProfiles.associate { it.game.withUid(it.uid) to it.name }
-    }
+    val nameByGpid = remember(accountProfiles) { gachaAccountNames(accountProfiles) }
     LaunchedEffect(gachaProfiles) { uiState.ensureDefault(gachaProfiles) }
 
     val selected = gachaProfiles.firstOrNull { it.uidWithGame == uiState.selectedProfileKey }
         ?: gachaProfiles.firstOrNull()
     val game = selected?.game
-    val poolDefs = remember(game) { game?.let { GachaPools.knownPoolDefs(it) }.orEmpty() }
+    val archive = selected?.archive ?: GachaArchive.MAIN
+    val poolDefs = remember(game, archive) {
+        game?.let { GachaPools.knownPoolDefs(it, archive) }.orEmpty()
+    }
     val defaultPoolKey = poolDefs.firstOrNull()?.key ?: "301"
     val poolKey = uiState.selectedPoolKey?.takeIf { key -> poolDefs.any { it.key == key } } ?: defaultPoolKey
     val currentPityByPool = selected?.currentPity.orEmpty()
-    val stats = remember(selected?.records, currentPityByPool, game) {
+    val stats = remember(selected?.records, currentPityByPool, game, archive) {
         if (selected == null || game == null) emptyList()
-        else GachaStatsCalculator.compute(game, selected.records, selected.currentPity)
+        else GachaStatsCalculator.compute(game, selected.records, selected.currentPity, archive)
     }
-    val currentPoolStats = remember(game, poolKey, stats, currentPityByPool) {
+    val currentPoolStats = remember(game, archive, poolKey, stats, currentPityByPool) {
         if (game == null) null
         else stats.firstOrNull { it.pool.key == poolKey }
-            ?: GachaStatsCalculator.computePool(game, poolKey, emptyList(), currentPityByPool[poolKey])
+            ?: GachaStatsCalculator.computePool(game, poolKey, emptyList(), currentPityByPool[poolKey], archive)
     }
 
     LazyColumn(
@@ -125,7 +128,7 @@ fun GachaScreen(
                 GlassCard(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         GlassDropdownPreference(
-                            title = GachaPools.filterLabel(game),
+                            title = GachaPools.filterLabel(game, archive),
                             items = poolDefs.map { it.label },
                             selectedIndex = poolIndex,
                             onSelectedIndexChange = { index ->
@@ -184,9 +187,10 @@ private fun PoolStatsCard(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            StatLine("垫数（自前次五星起算）", "${stats.currentPity}抽")
+            val rarity = rarityDisplayName(stats.pool.topRarity)
+            StatLine("垫数（自前次${rarity}起算）", "${stats.currentPity}抽")
             StatLine("总抽数", stats.totalPulls.toString())
-            StatLine("五星平均抽数", stats.averagePity?.toInt()?.toString() ?: "0")
+            StatLine("${rarity}平均抽数", stats.averagePity?.toInt()?.toString() ?: "0")
             if (stats.pool.surinukable) {
                 StatLine("非常驻五星平均抽数", stats.averageLimitedPity?.toString() ?: "0")
                 stats.standardHitRate?.let { rate ->
@@ -252,10 +256,27 @@ private fun StatLine(label: String, value: String) {
 internal fun profileLabel(profile: GachaProfile, name: String?): String {
     val displayName = name?.takeIf { it.isNotBlank() }
     return if (displayName != null) {
-        "${profile.game.uidPrefix}-${profile.uid} · $displayName"
+        "${profile.uidPrefix}-${profile.uid} · $displayName"
     } else {
-        "${profile.game.uidPrefix}-${profile.uid}"
+        "${profile.uidPrefix}-${profile.uid}"
     }
+}
+
+internal fun gachaAccountNames(profiles: List<Profile>): Map<String, String> = buildMap {
+    for (profile in profiles) {
+        put(profile.game.withUid(profile.uid), profile.name)
+        if (profile.game == Game.GENSHIN) {
+            put("${GachaArchive.GENSHIN_UGC.key}-${profile.uid}", profile.name)
+        }
+    }
+}
+
+internal fun rarityDisplayName(rarity: Int): String = when (rarity) {
+    5 -> "五星"
+    4 -> "四星"
+    3 -> "三星"
+    2 -> "二星"
+    else -> "最高稀有度"
 }
 
 internal fun formatPercent(rate: Double): String {

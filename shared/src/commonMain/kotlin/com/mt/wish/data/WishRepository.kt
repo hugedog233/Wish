@@ -5,14 +5,17 @@ import com.mt.wish.data.model.CachedNote
 import com.mt.wish.data.model.DailyNote
 import com.mt.wish.data.model.EventsUiState
 import com.mt.wish.data.model.FetchedAccount
+import com.mt.wish.data.model.GachaArchive
 import com.mt.wish.data.model.GachaCodec
 import com.mt.wish.data.model.GachaMeta
 import com.mt.wish.data.model.GachaPools
 import com.mt.wish.data.model.GachaProfile
 import com.mt.wish.data.model.Game
+import com.mt.wish.data.model.InGameEvent
 import com.mt.wish.data.model.NoteFetchOutcome
 import com.mt.wish.data.model.Profile
 import com.mt.wish.data.model.Servers
+import com.mt.wish.data.model.UgcGachaMeta
 import com.mt.wish.data.net.GachaApi
 import com.mt.wish.data.net.GachaFetchOptions
 import com.mt.wish.data.net.HttpClient
@@ -127,7 +130,6 @@ class WishRepository(
                 .forEach(::refreshProfileAvatar)
             val now = nowMillis()
             runCatching { storage.clearExpiredEvents(now - EVENT_CACHE_TTL_MS) }
-            ImageDiskCache.cleanupExpired()
             // Cached feeds within the TTL are used as-is; stale or missing feeds refresh here.
             refreshEvents(force = false)
         }
@@ -146,6 +148,7 @@ class WishRepository(
         scope.launch {
             runCatching { eventApi.fetchAll() }
                 .onSuccess { events ->
+                    val previousImages = eventImageUrls(_events.value.events)
                     val fetchedAt = nowMillis()
                     _events.value = EventsUiState(
                         loading = false,
@@ -157,6 +160,7 @@ class WishRepository(
                         storage.saveCachedEvents(events, fetchedAt)
                         storage.clearExpiredEvents(fetchedAt - EVENT_CACHE_TTL_MS)
                     }
+                    purgeUnreferencedImages(previousImages)
                 }
                 .onFailure { failure ->
                     _events.value = _events.value.copy(
@@ -187,15 +191,22 @@ class WishRepository(
     }
 
     fun deleteProfile(profileId: String) {
+        val removed = _profiles.value.firstOrNull { it.id == profileId }
+        val removedNote = _outcomes.value[profileId]?.note
         val remaining = _profiles.value.filterNot { it.id == profileId }
         commitProfiles(remaining)
         _outcomes.update { it - profileId }
+        val candidates = buildSet {
+            if (removed != null && removed.avatarUrl.isNotBlank()) add(removed.avatarUrl)
+            addAll(noteImageUrls(removedNote))
+        }
         scope.launch {
             runCatching {
                 storage.deleteProfile(profileId)
                 storage.deleteCachedNote(profileId)
             }
         }
+        purgeUnreferencedImages(candidates)
     }
 
     fun moveProfile(profileId: String, up: Boolean) {
@@ -409,11 +420,13 @@ class WishRepository(
                 _avatarFailedAt.update { it - profile.id }
                 val current = _profiles.value.firstOrNull { it.id == profile.id } ?: return@launch
                 if (current.avatarUrl == avatarUrl) return@launch
+                val previousAvatarUrl = current.avatarUrl
                 commitProfiles(
                     _profiles.value.map {
                         if (it.id == current.id) current.copy(avatarUrl = avatarUrl) else it
                     }.sortedBy { it.priority },
                 )
+                if (previousAvatarUrl.isNotBlank()) purgeUnreferencedImages(listOf(previousAvatarUrl))
             } finally {
                 _avatarRefreshing.update { it - profile.id }
             }
@@ -464,6 +477,7 @@ class WishRepository(
     private suspend fun fetchIntoState(profile: Profile) {
         if (profile.id in _refreshingIds.value) return
         _refreshingIds.update { it + profile.id }
+        val previous = _outcomes.value[profile.id]?.note
         try {
             val result = noteMutex.withLock {
                 val fetched = api.fetchDailyNote(profile)
@@ -473,8 +487,8 @@ class WishRepository(
             val outcome = NoteFetchOutcome(profile = profile, note = result.note, error = null)
             _outcomes.update { it + (profile.id to outcome) }
             persistNote(profile, result.note, result.rawJson)
+            purgeUnreferencedImages(noteImageUrls(previous))
         } catch (e: Exception) {
-            val previous = _outcomes.value[profile.id]?.note
             val message = e.message ?: "刷新失败"
             _outcomes.update {
                 it + (profile.id to NoteFetchOutcome(profile = profile, note = previous, error = message))
@@ -510,10 +524,14 @@ class WishRepository(
     }
 
     fun clearNoteCache() {
+        val candidates = _outcomes.value.values.flatMapTo(mutableSetOf()) { outcome ->
+            noteImageUrls(outcome.note)
+        }
         _outcomes.update { map ->
             map.mapValues { (_, outcome) -> outcome.copy(note = null, error = null) }
         }
         scope.launch { runCatching { storage.clearCachedNotes() } }
+        purgeUnreferencedImages(candidates)
     }
 
     // ---- Settings ----------------------------------------------------------
@@ -565,7 +583,9 @@ class WishRepository(
         val current = _gachaProfiles.value.toMutableList()
         val counts = linkedMapOf<String, Int>()
         for (incoming in profiles) {
-            val index = current.indexOfFirst { it.game == incoming.game && it.uid == incoming.uid }
+            val index = current.indexOfFirst {
+                it.game == incoming.game && it.uid == incoming.uid && it.archive == incoming.archive
+            }
             if (index >= 0) {
                 val before = current[index].records.size
                 val merged = GachaCodec.mergeRecords(current[index].records, incoming.records, overrideDuplicates)
@@ -581,7 +601,7 @@ class WishRepository(
                 counts[incoming.uidWithGame] = merged.size
             }
         }
-        commitGacha(current.sortedWith(compareBy({ it.game.ordinal }, { it.uid })))
+        commitGacha(current.sortedWith(gachaProfileSort))
         return GachaImportSummary(
             profiles = profiles.size,
             records = counts.values.sum(),
@@ -595,22 +615,78 @@ class WishRepository(
     fun exportGachaText(appVersion: String): String =
         GachaCodec.exportUigfV4(_gachaProfiles.value, appVersion)
 
-    fun exportGachaUigf(profiles: List<GachaProfile>, appVersion: String): String =
-        GachaCodec.exportUigfV4(profiles, appVersion)
-
-    fun exportGachaSrgf(profile: GachaProfile, appVersion: String): String =
-        GachaCodec.exportSrgfV1(profile, appVersion)
+    fun exportGachaUigf(
+        profiles: List<GachaProfile>,
+        appVersion: String,
+        version: String = "v4.2",
+    ): String = GachaCodec.exportUigfV4(
+        profiles = profiles,
+        appVersion = appVersion,
+        previousFormat = if (version == "v4.1") "UIGF v4.1" else "UIGF v4.2",
+        version = version,
+    )
 
     private fun commitGacha(updated: List<GachaProfile>) {
         val normalized = updated.map { profile ->
-            profile.copy(records = GachaMeta.repair(profile.game, profile.records))
+            profile.copy(
+                records = if (profile.archive == GachaArchive.GENSHIN_UGC) {
+                    profile.records.map(UgcGachaMeta::repair)
+                } else {
+                    GachaMeta.repair(profile.game, profile.records)
+                },
+            )
         }
         _gachaProfiles.value = normalized
         scope.launch { runCatching { storage.replaceGachaProfiles(normalized) } }
     }
 
+    private val gachaProfileSort = compareBy<GachaProfile>({ it.game.ordinal }, { it.archive.ordinal }, { it.uid })
+
     fun deleteGachaProfile(uidWithGame: String) {
+        val target = _gachaProfiles.value.firstOrNull { it.uidWithGame == uidWithGame }
+        val candidates = target?.let(::gachaImageUrls).orEmpty()
         commitGacha(_gachaProfiles.value.filterNot { it.uidWithGame == uidWithGame })
+        purgeUnreferencedImages(candidates)
+    }
+
+    private fun gachaImageUrls(profile: GachaProfile): Set<String> = buildSet {
+        if (profile.archive == GachaArchive.GENSHIN_UGC) return@buildSet
+        for (record in profile.records) {
+            GachaMeta.iconUrl(profile.game, record.itemId)?.takeIf { it.isNotBlank() }?.let(::add)
+        }
+    }
+
+    private fun noteImageUrls(note: DailyNote?): Set<String> = buildSet {
+        note?.expeditions?.forEach { expedition ->
+            if (expedition.iconUrl.isNotBlank()) add(expedition.iconUrl)
+        }
+    }
+
+    private fun eventImageUrls(events: List<InGameEvent>): Set<String> = buildSet {
+        for (event in events) {
+            if (event.banner.isNotBlank()) add(event.banner)
+            for (block in event.blocks) {
+                if (block.imageUrl.isNotBlank()) add(block.imageUrl)
+            }
+        }
+    }
+
+    private fun referencedImageUrls(): Set<String> = buildSet {
+        _profiles.value.forEach { profile ->
+            if (profile.avatarUrl.isNotBlank()) add(profile.avatarUrl)
+            addAll(noteImageUrls(_outcomes.value[profile.id]?.note))
+        }
+        _gachaProfiles.value.forEach { addAll(gachaImageUrls(it)) }
+        addAll(eventImageUrls(_events.value.events))
+    }
+
+    /** Removes cached images that were owned only by data the user just deleted. */
+    private fun purgeUnreferencedImages(candidates: Collection<String>) {
+        if (candidates.isEmpty()) return
+        val referenced = referencedImageUrls()
+        val orphaned = candidates.filterTo(mutableSetOf()) { it.isNotBlank() && it !in referenced }
+        if (orphaned.isEmpty()) return
+        scope.launch { runCatching { ImageDiskCache.delete(orphaned) } }
     }
 
     fun cancelGachaFetch() {
@@ -619,7 +695,11 @@ class WishRepository(
         _gachaBusy.value = false
     }
 
-    fun generateGachaUrl(profile: Profile, onDone: (Result<String>) -> Unit) {
+    fun generateGachaUrl(
+        profile: Profile,
+        archive: GachaArchive = GachaArchive.MAIN,
+        onDone: (Result<String>) -> Unit,
+    ) {
         scope.launch {
             val result = runCatching {
                 gachaApi.generateGachaUrl(
@@ -628,6 +708,7 @@ class WishRepository(
                     server = profile.server,
                     game = profile.game,
                     deviceId = profile.deviceId.ifBlank { deviceId() },
+                    archive = archive,
                 )
             }
             onDone(result)
@@ -641,12 +722,13 @@ class WishRepository(
         options: GachaFetchOptions = GachaFetchOptions(),
         onProgress: (String) -> Unit,
         onDone: (Result<GachaImportSummary>) -> Unit,
+        archive: GachaArchive = GachaArchive.MAIN,
     ) {
         if (_gachaBusy.value) return
         gachaFetchJob = scope.launch {
             _gachaBusy.value = true
             try {
-                val fetched = gachaApi.fetchFromUrl(url, game, options) { onProgress(it) }
+                val fetched = gachaApi.fetchFromUrl(url, game, options, onProgress, archive)
                 if (fetched.records.isEmpty()) {
                     onDone(Result.failure(IllegalStateException("没有获取到任何抽卡记录，请确认链接是否过期或所选时间范围")))
                     return@launch
@@ -654,13 +736,16 @@ class WishRepository(
                 val uid = expectedUid?.takeIf { it.isNotBlank() } ?: fetched.uid
                     ?: throw IllegalStateException("无法从记录中确定 UID，请先添加对应账号")
                 val current = _gachaProfiles.value.toMutableList()
-                val index = current.indexOfFirst { it.game == game && it.uid == uid }
+                val index = current.indexOfFirst {
+                    it.game == game && it.uid == uid && it.archive == archive
+                }
                 val before = current.getOrNull(index)?.records?.size ?: 0
                 val incoming = GachaProfile(
                     uid = uid,
                     game = game,
                     timezone = Servers.timeZoneDelta(Servers.detect(uid, game)),
                     records = fetched.records,
+                    archive = archive,
                 )
                 if (index >= 0) {
                     current[index] = current[index].copy(
@@ -680,10 +765,10 @@ class WishRepository(
                         ),
                     )
                 }
-                commitGacha(current.sortedWith(compareBy({ it.game.ordinal }, { it.uid })))
-                val after = current.first { it.game == game && it.uid == uid }.records.size
+                commitGacha(current.sortedWith(gachaProfileSort))
+                val after = current.first { it.game == game && it.uid == uid && it.archive == archive }.records.size
                 val poolCounts = fetched.records
-                    .groupingBy { GachaPools.poolLabel(game, it.gachaType) }
+                    .groupingBy { GachaPools.poolLabel(game, it.gachaType, archive) }
                     .eachCount()
                 onDone(
                     Result.success(

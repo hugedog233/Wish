@@ -28,6 +28,11 @@ internal class RemoteImageLoadCache<V>(
         return value
     }
 
+    fun clear() {
+        cache.clear()
+        totalBytes = 0L
+    }
+
     suspend fun load(key: String, fetch: suspend () -> V?): V? {
         cached(key)?.let { return it }
         var owner = false

@@ -36,6 +36,10 @@ class DesktopSettingsStorage(
             todayPageMode = mode,
             acceptedUserAgreementVersion = prefs.getInt(KEY_USER_AGREEMENT_VERSION, 0),
             acceptedPrivacyPolicyVersion = prefs.getInt(KEY_PRIVACY_POLICY_VERSION, 0),
+            autoUpdateCheck = prefs.getBoolean(KEY_AUTO_UPDATE_CHECK, true),
+            updateBetaChannel = prefs.getBoolean(KEY_UPDATE_BETA_CHANNEL, false),
+            updateLastCheckAt = prefs.getLong(KEY_UPDATE_LAST_CHECK_AT, 0L),
+            updatePromptedVersion = prefs.get(KEY_UPDATE_PROMPTED_VERSION, ""),
         )
     }
 
@@ -51,6 +55,10 @@ class DesktopSettingsStorage(
         prefs.put(KEY_TODAY_PAGE_MODE, settings.resolvedTodayPageMode.key)
         prefs.putInt(KEY_USER_AGREEMENT_VERSION, settings.acceptedUserAgreementVersion)
         prefs.putInt(KEY_PRIVACY_POLICY_VERSION, settings.acceptedPrivacyPolicyVersion)
+        prefs.putBoolean(KEY_AUTO_UPDATE_CHECK, settings.autoUpdateCheck)
+        prefs.putBoolean(KEY_UPDATE_BETA_CHANNEL, settings.updateBetaChannel)
+        prefs.putLong(KEY_UPDATE_LAST_CHECK_AT, settings.updateLastCheckAt)
+        prefs.put(KEY_UPDATE_PROMPTED_VERSION, settings.updatePromptedVersion)
     }
 
     override fun deviceId(): String {
@@ -75,6 +83,10 @@ class DesktopSettingsStorage(
         const val KEY_TODAY_GAME_PAGES_HIDDEN = "today_game_pages_hidden"
         const val KEY_USER_AGREEMENT_VERSION = "legal_user_agreement_version"
         const val KEY_PRIVACY_POLICY_VERSION = "legal_privacy_policy_version"
+        const val KEY_AUTO_UPDATE_CHECK = "auto_update_check"
+        const val KEY_UPDATE_BETA_CHANNEL = "update_beta_channel"
+        const val KEY_UPDATE_LAST_CHECK_AT = "update_last_check_at"
+        const val KEY_UPDATE_PROMPTED_VERSION = "update_prompted_version"
         const val KEY_DEVICE_ID = "device_id"
 
         private fun decodeNameList(raw: String?): List<String> =

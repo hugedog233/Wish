@@ -4,8 +4,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -18,12 +20,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mt.wish.data.model.GachaArchive
+import com.mt.wish.data.model.GachaMeta
 import com.mt.wish.data.model.GachaRecord
 import com.mt.wish.data.model.Game
+import com.mt.wish.data.model.UgcGachaMeta
 import com.mt.wish.data.model.gachaItemKind
 import com.mt.wish.data.model.GachaItemKind
 import com.mt.wish.resources.Res
 import com.mt.wish.resources.allDrawableResources
+import com.mt.wish.ui.components.RemoteImageState
+import com.mt.wish.ui.components.rememberRemoteImageState
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
 import top.yukonga.miuix.kmp.basic.Text
@@ -42,8 +49,15 @@ private fun findGachaDrawable(key: String): DrawableResource? {
     return null
 }
 
-fun gachaItemDrawable(game: Game, itemId: String): DrawableResource? {
+fun gachaItemDrawable(
+    game: Game,
+    itemId: String,
+    archive: GachaArchive = GachaArchive.MAIN,
+): DrawableResource? {
     if (itemId.isBlank()) return null
+    if (archive == GachaArchive.GENSHIN_UGC) {
+        return drawableMap[UgcGachaMeta.iconResourceKey(itemId) ?: return null]
+    }
     val key = when (game) {
         Game.GENSHIN -> when (gachaItemKind(game, itemId)) {
             GachaItemKind.CHARACTER -> "gi_character_$itemId"
@@ -90,32 +104,70 @@ fun GachaItemBadge(
     size: Dp,
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
+    archive: GachaArchive = GachaArchive.MAIN,
 ) {
-    val drawable = remember(game, itemId) { gachaItemDrawable(game, itemId) }
+    val drawable = remember(game, itemId, archive) { gachaItemDrawable(game, itemId, archive) }
+    val remoteUrl = remember(game, itemId, archive) {
+        if (drawable == null && archive == GachaArchive.MAIN) GachaMeta.iconUrl(game, itemId) else null
+    }
     val background = rankBadgeColor(rank)
+    val shape = if (archive == GachaArchive.GENSHIN_UGC) RoundedCornerShape(6.dp) else CircleShape
     Box(
         modifier = modifier
             .size(size)
-            .clip(CircleShape)
+            .clip(shape)
             .background(background),
         contentAlignment = Alignment.Center,
     ) {
-        if (drawable != null) {
-            Image(
+        when {
+            drawable != null -> Image(
                 painter = painterResource(drawable),
                 contentDescription = contentDescription,
-                modifier = Modifier.size(size),
-                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(size)
+                    .then(if (archive == GachaArchive.GENSHIN_UGC) Modifier.padding(size * 0.06f) else Modifier),
+                contentScale = if (archive == GachaArchive.GENSHIN_UGC) ContentScale.Fit else ContentScale.Crop,
             )
-        } else {
-            Text(
-                text = if (itemId.isBlank()) "?" else itemId.takeLast(1),
-                color = MiuixTheme.colorScheme.onSurface,
-                fontWeight = FontWeight.Bold,
-                fontSize = (size.value * 0.38f).coerceAtLeast(10f).sp,
+
+            remoteUrl != null -> GachaRemoteBadgeImage(
+                url = remoteUrl,
+                itemId = itemId,
+                size = size,
+                contentDescription = contentDescription,
             )
+
+            else -> GachaItemFallbackText(itemId = itemId, size = size)
         }
     }
+}
+
+@Composable
+private fun GachaRemoteBadgeImage(
+    url: String,
+    itemId: String,
+    size: Dp,
+    contentDescription: String?,
+) {
+    when (val state = rememberRemoteImageState(url)) {
+        is RemoteImageState.Loaded -> Image(
+            bitmap = state.bitmap,
+            contentDescription = contentDescription,
+            modifier = Modifier.size(size).clip(CircleShape),
+            contentScale = ContentScale.Crop,
+        )
+
+        else -> GachaItemFallbackText(itemId = itemId, size = size)
+    }
+}
+
+@Composable
+private fun GachaItemFallbackText(itemId: String, size: Dp) {
+    Text(
+        text = if (itemId.isBlank()) "?" else itemId.takeLast(1),
+        color = MiuixTheme.colorScheme.onSurface,
+        fontWeight = FontWeight.Bold,
+        fontSize = (size.value * 0.38f).coerceAtLeast(10f).sp,
+    )
 }
 
 @Composable

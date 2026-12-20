@@ -375,6 +375,6 @@ private class InMemoryWishStorage : WishStorage {
     override suspend fun clearAllCachedEvents() = Unit
     override suspend fun loadCachedImage(url: String): CachedImageData? = null
     override suspend fun saveCachedImage(url: String, bytes: ByteArray, fetchedAt: Long) = Unit
-    override suspend fun clearExpiredImages(cutoff: Long) = Unit
+    override suspend fun deleteCachedImages(urls: Collection<String>) = Unit
     override suspend fun clearAllCachedImages() = Unit
 }

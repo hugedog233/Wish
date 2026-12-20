@@ -31,6 +31,7 @@ fun SettingsScreen(
     onOpenTodayManagement: () -> Unit,
     onOpenProfiles: () -> Unit,
     onOpenFaq: () -> Unit,
+    onOpenUpdateSettings: () -> Unit,
     onAbout: () -> Unit,
 ) {
     val profiles by repository.profiles.collectAsState()
@@ -109,6 +110,10 @@ fun SettingsScreen(
                     .padding(horizontal = 16.dp),
                 insideMargin = PaddingValues(0.dp),
             ) {
+                ArrowPreference(
+                    title = "更新设置",
+                    onClick = onOpenUpdateSettings,
+                )
                 ArrowPreference(
                     title = "常见问题",
                     onClick = onOpenFaq,

@@ -52,6 +52,19 @@ data class GachaProfileMetaEntity(
     val currentPityJson: String,
 )
 
+@Entity(tableName = "ugc_gacha_records", primaryKeys = ["uid", "recordId"])
+data class UgcGachaRecordEntity(
+    val uid: String,
+    val recordId: String,
+    val scheduleId: String?,
+    val gachaType: String,
+    val itemId: String,
+    val itemType: String?,
+    val name: String?,
+    val rankType: Int,
+    val time: String,
+)
+
 @Entity(tableName = "cached_notes")
 data class CachedNoteEntity(
     @PrimaryKey val profileId: String,
@@ -107,6 +120,15 @@ interface WishDao {
     @Query("DELETE FROM gacha_profile_meta")
     suspend fun deleteAllGachaProfileMeta()
 
+    @Query("SELECT * FROM ugc_gacha_records ORDER BY uid ASC, time ASC")
+    suspend fun loadUgcGachaRecords(): List<UgcGachaRecordEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertUgcGachaRecords(items: List<UgcGachaRecordEntity>)
+
+    @Query("DELETE FROM ugc_gacha_records")
+    suspend fun deleteAllUgcGachaRecords()
+
     @Query("SELECT * FROM cached_notes")
     suspend fun loadCachedNotes(): List<CachedNoteEntity>
 
@@ -137,8 +159,8 @@ interface WishDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCachedImage(item: CachedImageEntity)
 
-    @Query("DELETE FROM cached_images WHERE fetchedAt < :cutoff")
-    suspend fun deleteExpiredImages(cutoff: Long)
+    @Query("DELETE FROM cached_images WHERE url IN (:urls)")
+    suspend fun deleteCachedImages(urls: List<String>)
 
     @Query("DELETE FROM cached_images")
     suspend fun deleteAllCachedImages()
@@ -171,7 +193,17 @@ object WishDatabaseMigrations {
         connection.execSQL("ALTER TABLE `profiles` ADD COLUMN `avatarUrl` TEXT NOT NULL DEFAULT ''")
     }
 
-    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+    val MIGRATION_4_5: Migration = Migration(4, 5) { connection ->
+        connection.execSQL(
+            "CREATE TABLE IF NOT EXISTS `ugc_gacha_records` (" +
+                "`uid` TEXT NOT NULL, `recordId` TEXT NOT NULL, `scheduleId` TEXT, " +
+                "`gachaType` TEXT NOT NULL, `itemId` TEXT NOT NULL, `itemType` TEXT, " +
+                "`name` TEXT, `rankType` INTEGER NOT NULL, `time` TEXT NOT NULL, " +
+                "PRIMARY KEY(`uid`, `recordId`))",
+        )
+    }
+
+    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
 }
 
 @Database(
@@ -179,11 +211,12 @@ object WishDatabaseMigrations {
         ProfileEntity::class,
         GachaRecordEntity::class,
         GachaProfileMetaEntity::class,
+        UgcGachaRecordEntity::class,
         CachedNoteEntity::class,
         CachedEventsEntity::class,
         CachedImageEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 @ConstructedBy(WishDatabaseConstructor::class)

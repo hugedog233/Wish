@@ -1,9 +1,11 @@
 package com.mt.wish.data.net
 
+import com.mt.wish.data.model.GachaArchive
 import com.mt.wish.data.model.GachaPools
 import com.mt.wish.data.model.GachaRecord
 import com.mt.wish.data.model.GachaTime
 import com.mt.wish.data.model.Game
+import com.mt.wish.data.model.UgcGachaMeta
 import com.mt.wish.data.model.int
 import com.mt.wish.data.model.jsonObjectOrNull
 import com.mt.wish.data.model.str
@@ -71,38 +73,78 @@ class GachaApi(
             }
         }
 
-        /** User-facing pool options; GI's 301 and 400 are merged into one row. */
-        fun validPoolCodes(game: Game): List<String> = when (game) {
-            Game.GENSHIN -> listOf("301", "500", "302", "200", "100")
-            Game.STAR_RAIL -> listOf("11", "12", "1", "2", "21", "22")
-            Game.ZENLESS -> listOf("2", "3", "5", "1")
+        fun detectArchive(url: String): GachaArchive? {
+            val lower = url.lowercase()
+            return if (
+                lower.contains("getbeyondgachalog") ||
+                lower.contains("e20250716gacha") ||
+                (lower.contains("getbeyondgacha") && lower.contains("authkey"))
+            ) {
+                GachaArchive.GENSHIN_UGC
+            } else {
+                null
+            }
         }
 
+        fun detectTarget(url: String): Pair<Game, GachaArchive>? {
+            if (detectArchive(url) == GachaArchive.GENSHIN_UGC) {
+                return Game.GENSHIN to GachaArchive.GENSHIN_UGC
+            }
+            return detectGame(url)?.let { it to GachaArchive.MAIN }
+        }
+
+        /** User-facing pool options; GI's 301 and 400 are merged into one row. */
+        fun validPoolCodes(game: Game, archive: GachaArchive = GachaArchive.MAIN): List<String> =
+            if (archive == GachaArchive.GENSHIN_UGC) {
+                listOf("1000", "2000")
+            } else {
+                when (game) {
+                    Game.GENSHIN -> listOf("301", "500", "302", "200", "100")
+                    Game.STAR_RAIL -> listOf("11", "12", "1", "2", "21", "22")
+                    Game.ZENLESS -> listOf("2", "3", "5", "1")
+                }
+            }
+
         /** API gacha_type codes fetched for one user-facing pool option. */
-        fun apiPoolCodes(game: Game, optionCode: String): List<String> =
-            if (game == Game.GENSHIN && optionCode == "301") listOf("301", "400") else listOf(optionCode)
+        fun apiPoolCodes(
+            game: Game,
+            optionCode: String,
+            archive: GachaArchive = GachaArchive.MAIN,
+        ): List<String> = when {
+            archive == GachaArchive.GENSHIN_UGC -> listOf(optionCode)
+            game == Game.GENSHIN && optionCode == "301" -> listOf("301", "400")
+            else -> listOf(optionCode)
+        }
 
-        fun poolDisplayName(game: Game, code: String): String = when (game) {
-            Game.GENSHIN -> when (code) {
-                "301", "400" -> "角色活动祈愿"
-                "302" -> "武器活动祈愿"
-                "500" -> "集录祈愿&溯光祈愿"
-                "200" -> "常驻祈愿"
-                "100" -> "初行者推荐祈愿"
-                else -> GachaPools.poolLabel(game, code)
+        fun poolDisplayName(
+            game: Game,
+            code: String,
+            archive: GachaArchive = GachaArchive.MAIN,
+        ): String = if (archive == GachaArchive.GENSHIN_UGC) {
+            GachaPools.poolLabel(game, code, archive)
+        } else {
+            when (game) {
+                Game.GENSHIN -> when (code) {
+                    "301", "400" -> "角色活动祈愿"
+                    "302" -> "武器活动祈愿"
+                    "500" -> "集录祈愿&溯光祈愿"
+                    "200" -> "常驻祈愿"
+                    "100" -> "初行者推荐祈愿"
+                    else -> GachaPools.poolLabel(game, code)
+                }
+
+                Game.STAR_RAIL -> when (code) {
+                    "11" -> "角色活动跃迁"
+                    "12" -> "光锥活动跃迁"
+                    "21" -> "联动角色跃迁"
+                    "22" -> "联动光锥跃迁"
+                    "1" -> "群星跃迁"
+                    "2" -> "始发跃迁"
+                    else -> GachaPools.poolLabel(game, code)
+                }
+
+                Game.ZENLESS -> GachaPools.poolLabel(game, code)
             }
-
-            Game.STAR_RAIL -> when (code) {
-                "11" -> "角色活动跃迁"
-                "12" -> "光锥活动跃迁"
-                "21" -> "联动角色跃迁"
-                "22" -> "联动光锥跃迁"
-                "1" -> "群星跃迁"
-                "2" -> "始发跃迁"
-                else -> GachaPools.poolLabel(game, code)
-            }
-
-            Game.ZENLESS -> GachaPools.poolLabel(game, code)
         }
     }
 
@@ -111,49 +153,78 @@ class GachaApi(
         game: Game,
         options: GachaFetchOptions = GachaFetchOptions(),
         onProgress: (String) -> Unit = {},
+        archive: GachaArchive = GachaArchive.MAIN,
     ): Fetched {
-        val parsedInput = UrlCodec.parseUrl(url.trim())
+        val isUgc = archive == GachaArchive.GENSHIN_UGC
+        val inputText = if (isUgc) url.trim().substringBefore('#') else url.trim()
+        val parsedInput = UrlCodec.parseUrl(inputText)
             ?: throw IllegalArgumentException("抽卡链接格式不正确")
-        val lowerUrl = url.lowercase()
-        val validDomain = lowerUrl.contains("api/getgachalog") ||
-            lowerUrl.contains("api/getldgachalog") ||
-            (lowerUrl.contains("aki-game") && lowerUrl.contains("gacha")) ||
-            Regex("""/event/e.*?gacha-v.*?/index\.html""").containsMatchIn(lowerUrl)
-        if (!validDomain) throw IllegalArgumentException("链接不是有效的祈愿历史记录网址")
+        val lowerUrl = inputText.lowercase()
+        val validDomain = if (isUgc) {
+            lowerUrl.contains("getbeyondgachalog") ||
+                lowerUrl.contains("e20250716gacha")
+        } else {
+            lowerUrl.contains("api/getgachalog") ||
+                lowerUrl.contains("api/getldgachalog") ||
+                (lowerUrl.contains("aki-game") && lowerUrl.contains("gacha")) ||
+                Regex("""/event/e.*?gacha-v.*?/index\.html""").containsMatchIn(lowerUrl)
+        }
+        if (!validDomain) {
+            throw IllegalArgumentException(
+                if (isUgc) "链接不是有效的千星奇域颂愿记录网址" else "链接不是有效的祈愿历史记录网址",
+            )
+        }
         val authkey = UrlCodec.queryParam(parsedInput.query, "authkey")
             ?: throw IllegalArgumentException("抽卡链接缺少 authkey 参数")
         val authkeyVer = UrlCodec.queryParam(parsedInput.query, "authkey_ver")
-            ?: throw IllegalArgumentException("抽卡链接缺少 authkey_ver 参数")
+            ?: if (isUgc) "1" else throw IllegalArgumentException("抽卡链接缺少 authkey_ver 参数")
         val signType = UrlCodec.queryParam(parsedInput.query, "sign_type")
-            ?: throw IllegalArgumentException("抽卡链接缺少 sign_type 参数")
+            ?: if (isUgc) "2" else throw IllegalArgumentException("抽卡链接缺少 sign_type 参数")
         val region = UrlCodec.queryParam(parsedInput.query, "region")
-            ?: throw IllegalArgumentException("抽卡链接缺少 region 参数")
-        if (region !in CN_SERVERS) {
+        if (!isUgc) {
+            if (region == null) throw IllegalArgumentException("抽卡链接缺少 region 参数")
+            if (region !in CN_SERVERS) {
+                throw IllegalArgumentException("不支持或无法识别的国服区域：$region")
+            }
+        } else if (region != null && region !in CN_SERVERS) {
             throw IllegalArgumentException("不支持或无法识别的国服区域：$region")
         }
+        val regionValue = region.orEmpty()
 
-        val allKnownPools = validPoolCodes(game)
+        val allKnownPools = validPoolCodes(game, archive)
         val normalizedChosen = if (options.chosenPools.isEmpty()) {
             allKnownPools
         } else {
             val set = options.chosenPools.toMutableSet()
-            if (game == Game.GENSHIN && "400" in set) set += "301"
+            if (game == Game.GENSHIN && !isUgc && "400" in set) set += "301"
             allKnownPools.filter { it in set }
         }
         if (normalizedChosen.isEmpty()) throw IllegalArgumentException("请至少选择一个卡池")
 
-        val host = when (game) {
+        val host = if (isUgc) "public-operation-hk4e.mihoyo.com" else when (game) {
             Game.GENSHIN -> "public-operation-hk4e.mihoyo.com"
             Game.STAR_RAIL -> "public-operation-hkrpg.mihoyo.com"
             Game.ZENLESS -> "public-operation-nap.mihoyo.com"
         }
-        val basePath = when (game) {
-            Game.GENSHIN -> "/gacha_info/api/getGachaLog"
-            Game.STAR_RAIL, Game.ZENLESS -> "/common/gacha_record/api/getGachaLog"
+        val basePath = when {
+            isUgc -> "/gacha_info/api/getBeyondGachaLog"
+            game == Game.GENSHIN -> "/gacha_info/api/getGachaLog"
+            else -> "/common/gacha_record/api/getGachaLog"
         }
-        val zenlessBaseQuery = if (game == Game.ZENLESS) {
+        val zenlessBaseQuery = if (game == Game.ZENLESS && !isUgc) {
             parsedInput.query.filterNot { (key, _) ->
                 key == "page" || key == "size" || key == "real_gacha_type" || key == "end_id"
+            }
+        } else {
+            emptyList()
+        }
+        val ugcBaseQuery = if (isUgc) {
+            parsedInput.query.filterNot { (key, _) ->
+                key == "page" || key == "size" || key == "end_id" || key == "gacha_type" ||
+                    key == "op_gacha_type" || key == "real_gacha_type" || key == "default_gacha_type"
+            }.toMutableList().apply {
+                if (none { it.first == "auth_appid" }) add("auth_appid" to "webview_gacha")
+                if (none { it.first == "lang" }) add("lang" to "zh-cn")
             }
         } else {
             emptyList()
@@ -171,14 +242,14 @@ class GachaApi(
 
         var requestsMade = 0
         for (optionPool in normalizedChosen) {
-            val apiPools = apiPoolCodes(game, optionPool)
+            val apiPools = apiPoolCodes(game, optionPool, archive)
             for (pool in apiPools) {
-                val path = if (game == Game.STAR_RAIL && (pool == "21" || pool == "22")) {
+                val path = if (!isUgc && game == Game.STAR_RAIL && (pool == "21" || pool == "22")) {
                     basePath.replace("getGachaLog", "getLdGachaLog")
                 } else {
                     basePath
                 }
-                onProgress("正在获取 ${poolDisplayName(game, optionPool)}…")
+                onProgress("正在获取 ${poolDisplayName(game, optionPool, archive)}…")
                 var endId = "0"
                 var page = 1
                 var stopPool = false
@@ -189,7 +260,15 @@ class GachaApi(
                         delay(650L + Random.nextLong(350L))
                     }
                     requestsMade += 1
-                    val query = if (game == Game.ZENLESS) {
+                    val query = if (isUgc) {
+                        buildList {
+                            addAll(ugcBaseQuery)
+                            add("gacha_type" to pool)
+                            add("page" to page.toString())
+                            add("size" to "5")
+                            add("end_id" to endId)
+                        }
+                    } else if (game == Game.ZENLESS) {
                         buildList {
                             addAll(zenlessBaseQuery)
                             add("real_gacha_type" to pool)
@@ -204,7 +283,7 @@ class GachaApi(
                             add("auth_appid" to "webview_gacha")
                             add("win_mode" to "fullscreen")
                             add("timestamp" to (nowMillis() / 1000).toString())
-                            add("region" to region)
+                            add("region" to regionValue)
                             add("default_gacha_type" to normalizedChosen.first())
                             add("lang" to "zh-cn")
                             add("game_biz" to gameBiz(game))
@@ -288,21 +367,40 @@ class GachaApi(
                         }
                         if (uid == null) uid = item.str("uid")
                         if (!seenIds.add(id)) continue
-                        val rawRank = item.str("rank_type")?.toIntOrNull() ?: 3
-                        val rank = if (game == Game.ZENLESS) rawRank + 1 else rawRank
-                        all += GachaRecord(
-                            id = id,
-                            gachaType = item.str("gacha_type") ?: pool,
-                            itemId = item.str("item_id") ?: "",
-                            itemType = item.str("item_type"),
-                            name = item.str("name"),
-                            rankType = rank.coerceIn(3, 5),
-                            time = time,
-                            gachaId = item.str("gacha_id") ?: "0",
-                            count = item.str("count")?.toIntOrNull() ?: 1,
-                        )
+                        if (isUgc) {
+                            val itemId = item.str("item_id") ?: ""
+                            val rawRank = item.str("rank_type")?.toIntOrNull()
+                                ?: UgcGachaMeta.rank(itemId)
+                                ?: 3
+                            all += GachaRecord(
+                                id = id,
+                                gachaType = item.str("op_gacha_type") ?: pool,
+                                itemId = itemId,
+                                itemType = item.str("item_type") ?: UgcGachaMeta.typeLabel(itemId),
+                                name = item.str("item_name") ?: item.str("name"),
+                                rankType = rawRank.coerceIn(2, 5),
+                                time = time,
+                                gachaId = "0",
+                                count = 1,
+                                scheduleId = item.str("schedule_id"),
+                            )
+                        } else {
+                            val rawRank = item.str("rank_type")?.toIntOrNull() ?: 3
+                            val rank = if (game == Game.ZENLESS) rawRank + 1 else rawRank
+                            all += GachaRecord(
+                                id = id,
+                                gachaType = item.str("gacha_type") ?: pool,
+                                itemId = item.str("item_id") ?: "",
+                                itemType = item.str("item_type"),
+                                name = item.str("name"),
+                                rankType = rank.coerceIn(3, 5),
+                                time = time,
+                                gachaId = item.str("gacha_id") ?: "0",
+                                count = item.str("count")?.toIntOrNull() ?: 1,
+                            )
+                        }
                     }
-                    onProgress("${poolDisplayName(game, optionPool)} 第 $page 页，已获取 ${all.size} 条")
+                    onProgress("${poolDisplayName(game, optionPool, archive)} 第 $page 页，已获取 ${all.size} 条")
                     if (lastId == null || lastId == endId) break
                     endId = lastId
                     page += 1
@@ -513,6 +611,7 @@ class GachaApi(
         server: String,
         game: Game,
         deviceId: String,
+        archive: GachaArchive = GachaArchive.MAIN,
     ): String {
         val biz = gameBiz(game)
         val timestamp = nowMillis() / 1000
@@ -556,9 +655,24 @@ class GachaApi(
             Game.STAR_RAIL -> "public-operation-hkrpg.mihoyo.com"
             Game.ZENLESS -> "public-operation-nap.mihoyo.com"
         }
-        val path = when (game) {
-            Game.GENSHIN -> "/gacha_info/api/getGachaLog"
-            Game.STAR_RAIL, Game.ZENLESS -> "/common/gacha_record/api/getGachaLog"
+        val path = when {
+            archive == GachaArchive.GENSHIN_UGC -> "/gacha_info/api/getBeyondGachaLog"
+            game == Game.GENSHIN -> "/gacha_info/api/getGachaLog"
+            else -> "/common/gacha_record/api/getGachaLog"
+        }
+        if (archive == GachaArchive.GENSHIN_UGC) {
+            val query = listOf(
+                "authkey_ver" to authkeyVer.toString(),
+                "sign_type" to signType.toString(),
+                "auth_appid" to "webview_gacha",
+                "lang" to "zh-cn",
+                "region" to server,
+                "gacha_type" to "1000",
+                "size" to "5",
+                "end_id" to "0",
+                "authkey" to authkey,
+            )
+            return "https://$host$path?${UrlCodec.buildQuery(query)}"
         }
         if (game == Game.ZENLESS) {
             val query = listOf(
@@ -619,6 +733,8 @@ class GachaApi(
 
 object GachaUrlParser {
     fun gameFromUrl(url: String): Game? = GachaApi.detectGame(url)
+
+    fun archiveFromUrl(url: String): GachaArchive = GachaApi.detectArchive(url) ?: GachaArchive.MAIN
 }
 
 internal fun starRailMiniProgramGachaType(poolCode: String): String? = when (poolCode) {

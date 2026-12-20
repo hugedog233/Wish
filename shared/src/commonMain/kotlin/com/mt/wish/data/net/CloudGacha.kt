@@ -3,8 +3,9 @@ package com.mt.wish.data.net
 import com.mt.wish.data.model.Game
 
 /**
- * Cloud gaming capture helpers for Genshin Impact and Star Rail wish-history links: any request URL
- * on the CN official hosts that contains both `gacha` and `authkey` is the wish-history link.
+ * Cloud gaming capture helpers for Genshin Impact (including 千星奇域颂愿 `getBeyondGachaLog`) and
+ * Star Rail wish-history links: any request URL on the CN official hosts that contains both
+ * `gacha` and `authkey` is a wish-history link.
  */
 object CloudGacha {
     const val GENSHIN_URL: String = "https://ys.mihoyo.com/cloud/#/"

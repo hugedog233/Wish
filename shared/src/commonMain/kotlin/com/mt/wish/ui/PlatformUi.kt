@@ -1,6 +1,9 @@
 package com.mt.wish.ui
 
 import androidx.compose.runtime.Composable
+import com.mt.wish.data.update.AppUpdateInfo
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 
 /** Cross-platform JSON document picker used by gacha import/export. */
 interface JsonFilePicker {
@@ -29,6 +32,21 @@ sealed interface UpdateInstallResult {
 /** Platform update handoff: Android downloads, verifies and launches the APK installer. */
 interface UpdatePlatformActions {
     val supportsInAppInstall: Boolean
+
+    /** Whether the platform schedules periodic background update checks. */
+    val supportsBackgroundUpdateCheck: Boolean get() = false
+
+    /** Emits when the user taps an update notification that should open the prompt. */
+    val updateOpenRequests: Flow<Unit> get() = emptyFlow()
+
+    fun scheduleBackgroundUpdateCheck(enabled: Boolean, consentGranted: Boolean) {}
+
+    fun notifyUpdateAvailable(info: AppUpdateInfo) {}
+
+    fun cancelUpdateAvailableNotification() {}
+
+    fun requestUpdateNotificationPermission() {}
+
     suspend fun downloadAndInstall(
         downloadUrls: List<String>,
         versionName: String,

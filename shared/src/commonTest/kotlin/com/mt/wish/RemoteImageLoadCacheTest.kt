@@ -1,9 +1,15 @@
 package com.mt.wish
 
+import com.mt.wish.ui.components.DetachedImageLoader
 import com.mt.wish.ui.components.RemoteImageLoadCache
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import kotlin.test.Test
@@ -64,6 +70,26 @@ class RemoteImageLoadCacheTest {
 
         assertEquals("second", cache.load("u") { fetches++; "second" })
         assertEquals(2, fetches)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun cancelledCallerDoesNotCancelBackgroundLoad() = runTest {
+        val cache = RemoteImageLoadCache<String>(maxEntries = 4, maxBytes = 1024, sizeOf = { it.length.toLong() })
+        val loaderScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val loader = DetachedImageLoader(cache, loaderScope)
+        val gate = CompletableDeferred<Unit>()
+        var fetches = 0
+
+        val caller = launch { loader.load("u") { fetches++; gate.await(); "bitmap" } }
+        runCurrent()
+        caller.cancel()
+        caller.join()
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals("bitmap", loader.load("u") { fetches++; "other" })
+        assertEquals(1, fetches)
     }
 
     @Test

@@ -8,6 +8,7 @@ object GachaMeta {
     private val giNameToId: Map<String, String> = buildReverse(GachaMetaData.giNames)
     private val hsrNameToId: Map<String, String> = buildReverse(GachaMetaData.hsrNames)
 
+
     private fun buildReverse(names: Map<String, String>): Map<String, String> = buildMap {
         for ((id, name) in names) {
             val key = normalizeName(name)
@@ -21,10 +22,11 @@ object GachaMeta {
     fun localizedName(game: Game, itemId: String): String? = when (game) {
         Game.GENSHIN -> GachaMetaData.giNames[itemId]
         Game.STAR_RAIL -> GachaMetaData.hsrNames[itemId]
-        Game.ZENLESS -> null
+        Game.ZENLESS -> ZzzGachaMeta.localizedName(itemId)
     }
 
     fun resolveId(game: Game, name: String?): String? {
+        if (game == Game.ZENLESS) return ZzzGachaMeta.resolveId(name)
         val key = normalizeName(name)
         if (key.isEmpty()) return null
         return when (game) {
@@ -32,6 +34,12 @@ object GachaMeta {
             Game.STAR_RAIL -> hsrNameToId[key]
             Game.ZENLESS -> null
         }
+    }
+
+    /** Official CDN icon URL for games whose icons are not bundled as app resources. */
+    fun iconUrl(game: Game, itemId: String): String? = when (game) {
+        Game.ZENLESS -> ZzzGachaMeta.iconUrl(itemId)
+        else -> null
     }
 
     fun repair(game: Game, record: GachaRecord): GachaRecord {

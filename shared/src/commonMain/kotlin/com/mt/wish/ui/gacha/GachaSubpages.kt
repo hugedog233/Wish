@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mt.wish.data.GachaImportSummary
 import com.mt.wish.data.WishRepository
+import com.mt.wish.data.model.GachaArchive
 import com.mt.wish.data.model.GachaCodec
 import com.mt.wish.data.model.GachaEntryView
 import com.mt.wish.data.model.GachaPools
@@ -98,15 +99,19 @@ fun GachaDetailListScreen(
         return
     }
     val game = selected.game
-    val poolDefs = remember(game) { GachaPools.knownPoolDefs(game) }
+    val archive = selected.archive
+    val poolDefs = remember(game, archive) { GachaPools.knownPoolDefs(game, archive) }
     val poolKey = uiState.detailsPoolKey?.takeIf { key -> poolDefs.any { it.key == key } } ?: poolDefs.first().key
+    val rarityOptions = if (archive == GachaArchive.GENSHIN_UGC) listOf(5, 4, 3, 2) else listOf(5, 4, 3)
     val rarity = uiState.detailsRarity
+        .let { if (archive == GachaArchive.GENSHIN_UGC && poolKey == "1000" && it == 5) 4 else it }
+        .coerceIn(rarityOptions.last(), 5)
     val showDate = uiState.detailsShowDate
-    val entries = remember(selected.records, selected.currentPity, poolKey, rarity) {
+    val entries = remember(selected.records, selected.currentPity, poolKey, rarity, archive) {
         val poolRecords = selected.records.filter {
-            GachaPools.canonicalPoolKey(game, it.gachaType) == poolKey
+            GachaPools.canonicalPoolKey(game, it.gachaType, archive) == poolKey
         }
-        GachaStatsCalculator.computePool(game, poolKey, poolRecords, selected.currentPity[poolKey]).entries
+        GachaStatsCalculator.computePool(game, poolKey, poolRecords, selected.currentPity[poolKey], archive).entries
             .filter { it.record.rankType >= rarity }
     }
     val poolIndex = poolDefs.indexOfFirst { it.key == poolKey }.coerceAtLeast(0)
@@ -121,7 +126,7 @@ fun GachaDetailListScreen(
             GlassCard(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     GlassDropdownPreference(
-                        title = GachaPools.filterLabel(game),
+                        title = GachaPools.filterLabel(game, archive),
                         items = poolDefs.map { it.label },
                         selectedIndex = poolIndex,
                         onSelectedIndexChange = { index ->
@@ -131,10 +136,10 @@ fun GachaDetailListScreen(
                     )
                     GlassDropdownPreference(
                         title = "稀有等级",
-                        items = listOf("★★★★★", "★4 ★5", "★3 ★4 ★5"),
-                        selectedIndex = (5 - rarity).coerceIn(0, 2),
+                        items = rarityOptions.map(::rarityFilterLabel),
+                        selectedIndex = rarityOptions.indexOf(rarity).coerceAtLeast(0),
                         onSelectedIndexChange = { index ->
-                            uiState.detailsRarity = 5 - index
+                            uiState.detailsRarity = rarityOptions.getOrNull(index) ?: rarity
                         },
                         backdrop = backdrop,
                     )
@@ -161,12 +166,21 @@ fun GachaDetailListScreen(
                         entry = entry,
                         game = game,
                         showDate = showDate,
+                        archive = archive,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                     )
                 }
             }
         }
     }
+}
+
+private fun rarityFilterLabel(minRarity: Int): String = when (minRarity) {
+    5 -> "★★★★★"
+    4 -> "★4 ★5"
+    3 -> "★3 ★4 ★5"
+    2 -> "★2 ★3 ★4 ★5"
+    else -> "$minRarity★ 以上"
 }
 
 @Composable
@@ -185,14 +199,15 @@ fun GachaBigChartScreen(
         return
     }
     val game = selected.game
-    val poolDefs = remember(game) { GachaPools.knownPoolDefs(game) }
+    val archive = selected.archive
+    val poolDefs = remember(game, archive) { GachaPools.knownPoolDefs(game, archive) }
     val poolKey = uiState.bigChartPoolKey?.takeIf { key -> poolDefs.any { it.key == key } } ?: poolDefs.first().key
     val poolIndex = poolDefs.indexOfFirst { it.key == poolKey }.coerceAtLeast(0)
-    val stats = remember(selected.records, selected.currentPity, game, poolKey) {
+    val stats = remember(selected.records, selected.currentPity, game, poolKey, archive) {
         val records = selected.records.filter {
-            GachaPools.canonicalPoolKey(game, it.gachaType) == poolKey
+            GachaPools.canonicalPoolKey(game, it.gachaType, archive) == poolKey
         }
-        GachaStatsCalculator.computePool(game, poolKey, records, selected.currentPity[poolKey])
+        GachaStatsCalculator.computePool(game, poolKey, records, selected.currentPity[poolKey], archive)
     }
     LazyColumn(
         state = listState,
@@ -204,7 +219,7 @@ fun GachaBigChartScreen(
         item(key = "filter") {
             GlassCard(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                 GlassDropdownPreference(
-                    title = GachaPools.filterLabel(game),
+                    title = GachaPools.filterLabel(game, archive),
                     items = poolDefs.map { it.label },
                     selectedIndex = poolIndex,
                     onSelectedIndexChange = { index ->
@@ -249,7 +264,7 @@ fun GachaManagementScreen(
         backdrop = pageBackdrop,
         title = "请再次确认是否真的要清除该抽卡人的全部抽卡记录。",
         summary = confirmDialogState.content?.let { target ->
-            "${target.game.displayName} · ${target.game.uidPrefix}-${target.uid}（${target.records.size} 条）"
+            "${target.displayGameName} · ${target.uidPrefix}-${target.uid}（${target.records.size} 条）"
         }.orEmpty(),
     ) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -292,7 +307,7 @@ fun GachaManagementScreen(
                 Column(modifier = Modifier.fillMaxWidth()) {
                     GlassDropdownPreference(
                         title = "要删除的抽卡人（游戏与 UID）",
-                        items = profiles.map { "${it.game.shortName} · ${it.game.uidPrefix}-${it.uid}" },
+                        items = profiles.map { "${it.displayGameName} · ${it.uidPrefix}-${it.uid}" },
                         selectedIndex = selectedIndex,
                         onSelectedIndexChange = { index ->
                             uiState.selectedProfileKey = profiles.getOrNull(index)?.uidWithGame
@@ -300,7 +315,7 @@ fun GachaManagementScreen(
                         backdrop = backdrop,
                     )
                     Text(
-                        text = "本地存储 [${selected.game.displayName}] UID ${selected.uid}：${selected.records.size} 条抽卡记录",
+                        text = "本地存储 [${selected.displayGameName}] UID ${selected.uid}：${selected.records.size} 条抽卡记录",
                         style = MiuixTheme.textStyles.footnote1,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -330,9 +345,7 @@ fun GachaExportScreen(
 ) {
     val profiles by repository.gachaProfiles.collectAsState()
     val accountProfiles by repository.profiles.collectAsState()
-    val nameByGpid = remember(accountProfiles) {
-        accountProfiles.associate { it.game.withUid(it.uid) to it.name }
-    }
+    val nameByGpid = remember(accountProfiles) { gachaAccountNames(accountProfiles) }
     val picker = rememberJsonFilePicker()
     var exportFormat by remember { mutableStateOf(0) }
     var exportSelection by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -352,8 +365,8 @@ fun GachaExportScreen(
             GlassCard(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                 GlassDropdownPreference(
                     title = "导出格式",
-                    items = listOf("UIGF v4.1", "SRGF v1.0"),
-                    selectedIndex = exportFormat,
+                    items = listOf("UIGF v4.2", "UIGF v4.1"),
+                    selectedIndex = exportFormat.coerceIn(0, 1),
                     onSelectedIndexChange = { index ->
                         exportFormat = index.coerceIn(0, 1)
                     },
@@ -369,7 +382,7 @@ fun GachaExportScreen(
                 )
                 if (exportFormat == 1) {
                     Footnote(
-                        text = "SRGF v1.0 仅支持导出单个星穹铁道抽卡人。",
+                        text = "UIGF v4.1 不支持导出千星奇域记录，请使用 UIGF v4.2。",
                         listHorizontalPadding = 16.dp,
                     )
                 }
@@ -396,7 +409,7 @@ fun GachaExportScreen(
                         profiles.forEach { profile ->
                             WishCheckboxPreference(
                                 title = profileLabel(profile, nameByGpid[profile.uidWithGame]),
-                                summary = "${profile.game.displayName} · ${profile.records.size} 条",
+                                summary = "${profile.displayGameName} · ${profile.records.size} 条",
                                 checked = profile.uidWithGame in exportSelection,
                                 onCheckedChange = { checked ->
                                     exportSelection = if (checked) {
@@ -416,28 +429,22 @@ fun GachaExportScreen(
                         val chosen = profiles.filter { it.uidWithGame in exportSelection }
                         if (chosen.isEmpty()) {
                             dialogState.show("请至少选择一个要导出的抽卡人")
-                        } else if (exportFormat == 1) {
-                            val single = chosen.singleOrNull()
-                            if (single == null || single.game != Game.STAR_RAIL) {
-                                dialogState.show("SRGF v1.0 仅支持导出单个星穹铁道抽卡人")
-                            } else {
-                                val content = repository.exportGachaSrgf(single, appVersion)
-                                val stamp = GachaTime.format(nowMillis(), 8).filter { it.isDigit() }.take(12)
-                                picker.saveJson("SRGF_${single.uid}_$stamp.json", content) { ok ->
-                                    dialogState.show(
-                                        if (ok) "已成功导出可交换型抽卡记录文件。" else "没能成功导出可交换型抽卡记录文件。",
-                                    )
-                                }
-                            }
+                        } else if (exportFormat == 1 && chosen.any { it.archive == GachaArchive.GENSHIN_UGC }) {
+                            dialogState.show("UIGF v4.1 不支持导出千星奇域记录，请改用 UIGF v4.2")
                         } else {
-                            val content = repository.exportGachaUigf(chosen, appVersion)
+                            val version = if (exportFormat == 0) "v4.2" else "v4.1"
+                            val content = repository.exportGachaUigf(chosen, appVersion, version)
                             val stamp = GachaTime.format(nowMillis(), 8).filter { it.isDigit() }.take(12)
                             val fileName = if (chosen.size == 1) {
                                 val single = chosen.single()
-                                val prefix = when (single.game) {
-                                    Game.GENSHIN -> "hk4e"
-                                    Game.STAR_RAIL -> "hkrpg"
-                                    Game.ZENLESS -> "nap"
+                                val prefix = if (single.archive == GachaArchive.GENSHIN_UGC) {
+                                    "hk4e_ugc"
+                                } else {
+                                    when (single.game) {
+                                        Game.GENSHIN -> "hk4e"
+                                        Game.STAR_RAIL -> "hkrpg"
+                                        Game.ZENLESS -> "nap"
+                                    }
                                 }
                                 "UIGFv4_${prefix}_${single.uid}_$stamp.json"
                             } else {
@@ -490,9 +497,7 @@ fun GachaImportScreen(
     pageBackdrop: Backdrop,
 ) {
     val accountProfiles by repository.profiles.collectAsState()
-    val nameByGpid = remember(accountProfiles) {
-        accountProfiles.associate { it.game.withUid(it.uid) to it.name }
-    }
+    val nameByGpid = remember(accountProfiles) { gachaAccountNames(accountProfiles) }
     val initialPreview = remember { uiState.pendingImportPreview }
     var importPreview by remember { mutableStateOf(initialPreview) }
     var importSelection by remember {
@@ -552,7 +557,7 @@ fun GachaImportScreen(
                         preview.profiles.forEach { profile ->
                             WishCheckboxPreference(
                                 title = profileLabel(profile, nameByGpid[profile.uidWithGame]),
-                                summary = "${profile.game.displayName} · ${profile.records.size} 条",
+                                summary = "${profile.displayGameName} · ${profile.records.size} 条",
                                 checked = profile.uidWithGame in importSelection,
                                 onCheckedChange = { checked ->
                                     importSelection = if (checked) {
@@ -659,6 +664,7 @@ internal fun GachaEntryRow(
     game: Game,
     showDate: Boolean,
     modifier: Modifier = Modifier,
+    archive: GachaArchive = GachaArchive.MAIN,
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -669,11 +675,12 @@ internal fun GachaEntryRow(
             itemId = entry.record.itemId,
             rank = entry.record.rankType,
             size = 36.dp,
+            archive = archive,
         )
         Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                text = entry.nameFor(game),
+                text = entry.nameFor(game, archive),
                 style = MiuixTheme.textStyles.body1,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,

@@ -711,7 +711,7 @@ private fun ExpeditionSection(
             }
             Text(
                 text = "探索派遣",
-                style = MiuixTheme.textStyles.subtitle,
+                style = MiuixTheme.textStyles.body2,
                 modifier = Modifier.weight(1f),
             )
             if (allDone) {
@@ -725,6 +725,7 @@ private fun ExpeditionSection(
                 Text(
                     text = "$finishedCount / ${expeditions.size}",
                     style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
             }
         }

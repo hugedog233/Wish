@@ -78,6 +78,16 @@ private val licenseEntries = listOf(
         url = "https://github.com/VanillaNahida/HoYoGet-Next/blob/main/LICENSE",
     ),
     LicenseEntry(
+        title = "TeyvatGuide",
+        license = "MIT",
+        url = "https://github.com/BTMuli/TeyvatGuide/blob/master/LICENSE",
+    ),
+    LicenseEntry(
+        title = "TGAssistant",
+        license = "MIT",
+        url = "https://github.com/BTMuli/TGAssistant/blob/main/LICENSE",
+    ),
+    LicenseEntry(
         title = "Miuix",
         license = "Apache-2.0",
         url = "https://github.com/compose-miuix-ui/miuix",

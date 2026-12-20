@@ -21,6 +21,11 @@
     <init>();
 }
 
+# sqlite-bundled registers JNI natives through classes named BundledSQLiteDriverKt,
+# BundledSQLiteConnectionKt and BundledSQLiteStatementKt. Desktop ProGuard does not read the
+# dependency's META-INF/proguard rules, so keep the package unrenamed and its native holders alive.
+-keep class androidx.sqlite.driver.bundled.** { *; }
+
 # kotlinx.serialization: keep generated serializers and companion serializer entry points.
 -if @kotlinx.serialization.Serializable class **
 -keepclassmembers class <1> {

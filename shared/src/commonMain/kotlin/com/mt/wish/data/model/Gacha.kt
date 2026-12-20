@@ -2,8 +2,15 @@ package com.mt.wish.data.model
 
 import kotlinx.serialization.Serializable
 
+/** Gacha record archive; `hk4e_ugc` is Genshin's 千星奇域颂愿, stored separately from normal wishes. */
+@Serializable
+enum class GachaArchive(val key: String) {
+    MAIN(""),
+    GENSHIN_UGC("hk4e_ugc"),
+}
+
 /**
- * One gacha entry in normalized UIGF form. `rankType` is always 3/4/5; ZZZ's raw 2/3/4 values
+ * One gacha entry in normalized UIGF form. `rankType` is 2/3/4/5; ZZZ's raw 2/3/4 values
  * are converted on import/export (see [GachaCodec]).
  */
 @Serializable
@@ -19,11 +26,14 @@ data class GachaRecord(
     val count: Int = 1,
     /** Explicit 5★ pity count when the source only returns five-star rows (HSR mini program). */
     val pity: Int? = null,
+    /** 千星奇域卡池排期 ID (`schedule_id` in UIGF 4.2). */
+    val scheduleId: String? = null,
 ) {
     val rankLabel: String
         get() = when (rankType) {
             5 -> "5★"
             4 -> "4★"
+            2 -> "2★"
             else -> "3★"
         }
 }
@@ -37,8 +47,18 @@ data class GachaProfile(
     val records: List<GachaRecord> = emptyList(),
     /** Current pity per pool from the HSR mini-program API when only five-star rows are available. */
     val currentPity: Map<String, Int> = emptyMap(),
+    val archive: GachaArchive = GachaArchive.MAIN,
 ) {
-    val uidWithGame: String get() = game.withUid(uid)
+    val isUgc: Boolean get() = archive == GachaArchive.GENSHIN_UGC
+
+    val uidPrefix: String get() = if (isUgc) "UGC" else game.uidPrefix
+
+    val displayGameName: String get() = if (isUgc) "千星奇域" else game.displayName
+
+    val uidWithGame: String get() = when (archive) {
+        GachaArchive.MAIN -> game.withUid(uid)
+        GachaArchive.GENSHIN_UGC -> "${archive.key}-$uid"
+    }
 }
 
 enum class GachaItemKind {
@@ -147,12 +167,16 @@ data class GachaPoolDef(
     val game: Game,
     val surinukable: Boolean = false,
     val sortOrder: Int = 0,
+    val archive: GachaArchive = GachaArchive.MAIN,
+    val topRarity: Int = 5,
 )
 
 data class GachaPool(
     val key: String,
     val label: String,
     val surinukable: Boolean = false,
+    val archive: GachaArchive = GachaArchive.MAIN,
+    val topRarity: Int = 5,
 ) {
     val isCharacterPool: Boolean
         get() = label.contains("角色") || label.contains("独家") || label.contains("联动")
@@ -180,49 +204,100 @@ object GachaPools {
         GachaPoolDef("5", "邦布频段", Game.ZENLESS, sortOrder = 2),
         GachaPoolDef("1", "常驻频段", Game.ZENLESS, sortOrder = 3),
     )
+    private val ugcPools = listOf(
+        GachaPoolDef(
+            "1000",
+            "常驻颂愿",
+            Game.GENSHIN,
+            sortOrder = 0,
+            archive = GachaArchive.GENSHIN_UGC,
+            topRarity = 4,
+        ),
+        GachaPoolDef(
+            "2000",
+            "活动颂愿",
+            Game.GENSHIN,
+            sortOrder = 1,
+            archive = GachaArchive.GENSHIN_UGC,
+            topRarity = 5,
+        ),
+    )
 
-    fun knownPoolDefs(game: Game): List<GachaPoolDef> = when (game) {
-        Game.GENSHIN -> giPools
-        Game.STAR_RAIL -> hsrPools
-        Game.ZENLESS -> zzzPools
-    }
+    fun knownPoolDefs(game: Game, archive: GachaArchive = GachaArchive.MAIN): List<GachaPoolDef> =
+        if (archive == GachaArchive.GENSHIN_UGC) {
+            ugcPools
+        } else {
+            when (game) {
+                Game.GENSHIN -> giPools
+                Game.STAR_RAIL -> hsrPools
+                Game.ZENLESS -> zzzPools
+            }
+        }
 
-    fun poolsFor(game: Game): List<GachaPool> = knownPoolDefs(game).map { GachaPool(it.key, it.label, it.surinukable) }
+    fun poolsFor(game: Game, archive: GachaArchive = GachaArchive.MAIN): List<GachaPool> =
+        knownPoolDefs(game, archive).map {
+            GachaPool(it.key, it.label, it.surinukable, it.archive, it.topRarity)
+        }
 
     /** Raw API pool code -> the pity pool it shares (GI 400 is the second character banner). */
-    fun canonicalPoolKey(game: Game, gachaType: String): String = when (game) {
-        Game.GENSHIN -> if (gachaType == "400") "301" else gachaType
-        else -> gachaType
-    }
+    fun canonicalPoolKey(game: Game, gachaType: String, archive: GachaArchive = GachaArchive.MAIN): String =
+        if (archive == GachaArchive.GENSHIN_UGC) {
+            when (gachaType) {
+                "1000" -> "1000"
+                "2000", "20011", "20012", "20021", "20022" -> "2000"
+                else -> if (gachaType.startsWith("200")) "2000" else gachaType
+            }
+        } else {
+            when (game) {
+                Game.GENSHIN -> if (gachaType == "400") "301" else gachaType
+                else -> gachaType
+            }
+        }
 
     /** Raw API gacha_type code expected by the API for a canonical pool. */
-    fun apiGachaType(game: Game, poolKey: String): String = poolKey
+    fun apiGachaType(game: Game, poolKey: String, archive: GachaArchive = GachaArchive.MAIN): String =
+        if (archive == GachaArchive.GENSHIN_UGC) {
+            when (poolKey) {
+                "1000" -> "1000"
+                "2000" -> "2000"
+                else -> poolKey
+            }
+        } else {
+            poolKey
+        }
 
-    fun poolLabel(game: Game, gachaType: String): String {
-        val key = canonicalPoolKey(game, gachaType)
-        return knownPoolDefs(game).firstOrNull { it.key == key }?.label
-            ?: when (game) {
+    fun poolLabel(game: Game, gachaType: String, archive: GachaArchive = GachaArchive.MAIN): String {
+        val key = canonicalPoolKey(game, gachaType, archive)
+        return knownPoolDefs(game, archive).firstOrNull { it.key == key }?.label
+            ?: unknownLabel(game, archive)
+    }
+
+    fun unknownLabel(game: Game, archive: GachaArchive = GachaArchive.MAIN): String =
+        if (archive == GachaArchive.GENSHIN_UGC) {
+            "未知颂愿"
+        } else {
+            when (game) {
                 Game.GENSHIN -> "未知祈愿"
                 Game.STAR_RAIL -> "未知跃迁"
                 Game.ZENLESS -> "未知频段"
             }
-    }
+        }
 
-    fun unknownLabel(game: Game): String = when (game) {
-        Game.GENSHIN -> "未知祈愿"
-        Game.STAR_RAIL -> "未知跃迁"
-        Game.ZENLESS -> "未知频段"
-    }
+    fun filterLabel(game: Game, archive: GachaArchive = GachaArchive.MAIN): String =
+        if (archive == GachaArchive.GENSHIN_UGC) {
+            "颂愿种类"
+        } else {
+            when (game) {
+                Game.GENSHIN -> "祈愿种类"
+                Game.STAR_RAIL -> "跃迁种类"
+                Game.ZENLESS -> "频道种类"
+            }
+        }
 
-    fun filterLabel(game: Game): String = when (game) {
-        Game.GENSHIN -> "祈愿种类"
-        Game.STAR_RAIL -> "跃迁种类"
-        Game.ZENLESS -> "频道种类"
-    }
-
-    fun isSurinukable(game: Game, gachaType: String): Boolean {
-        val key = canonicalPoolKey(game, gachaType)
-        return knownPoolDefs(game).firstOrNull { it.key == key }?.surinukable == true
+    fun isSurinukable(game: Game, gachaType: String, archive: GachaArchive = GachaArchive.MAIN): Boolean {
+        if (archive == GachaArchive.GENSHIN_UGC) return false
+        val key = canonicalPoolKey(game, gachaType, archive)
+        return knownPoolDefs(game, archive).firstOrNull { it.key == key }?.surinukable == true
     }
 }
 
@@ -241,8 +316,12 @@ data class GachaEntryView(
     val name: String get() = record.name?.takeIf { it.isNotBlank() } ?: record.itemId
     val pity: Int get() = drawCount
 
-    fun nameFor(game: Game): String =
-        GachaMeta.localizedName(game, record.itemId) ?: name
+    fun nameFor(game: Game, archive: GachaArchive = GachaArchive.MAIN): String =
+        if (archive == GachaArchive.GENSHIN_UGC) {
+            UgcGachaMeta.localizedName(record.itemId) ?: name
+        } else {
+            GachaMeta.localizedName(game, record.itemId) ?: name
+        }
 }
 
 data class StandardHitRate(
@@ -287,18 +366,20 @@ object GachaStatsCalculator {
         game: Game,
         records: List<GachaRecord>,
         currentPity: Map<String, Int> = emptyMap(),
+        archive: GachaArchive = GachaArchive.MAIN,
     ): List<PoolStats> {
         val byPool = LinkedHashMap<String, MutableList<GachaRecord>>()
         for (record in records) {
-            val key = GachaPools.canonicalPoolKey(game, record.gachaType)
+            val key = GachaPools.canonicalPoolKey(game, record.gachaType, archive)
             byPool.getOrPut(key) { mutableListOf() }.add(record)
         }
-        val orderedKeys = (GachaPools.knownPoolDefs(game).map { it.key } + byPool.keys.filter { key ->
-            GachaPools.knownPoolDefs(game).none { it.key == key }
+        val known = GachaPools.knownPoolDefs(game, archive)
+        val orderedKeys = (known.map { it.key } + byPool.keys.filter { key ->
+            known.none { it.key == key }
         }).distinct().filter { byPool[it]?.isNotEmpty() == true }
 
         return orderedKeys.map { key ->
-            computePool(game, key, byPool.getValue(key), currentPity[key])
+            computePool(game, key, byPool.getValue(key), currentPity[key], archive)
         }
     }
 
@@ -307,36 +388,46 @@ object GachaStatsCalculator {
         poolKey: String,
         rawRecords: List<GachaRecord>,
         explicitCurrentPity: Int? = null,
+        archive: GachaArchive = GachaArchive.MAIN,
     ): PoolStats {
-        val sortedNewestFirst = GachaMeta.repair(game, rawRecords).sortedWith(
+        val repaired = if (archive == GachaArchive.GENSHIN_UGC) {
+            rawRecords.map(UgcGachaMeta::repair)
+        } else {
+            GachaMeta.repair(game, rawRecords)
+        }
+        val sortedNewestFirst = repaired.sortedWith(
             compareByDescending<GachaRecord> { GachaTime.toMillis(it.time, 8) }
                 .thenByDescending { it.id.toLongOrNull() ?: Long.MIN_VALUE }
                 .thenByDescending { it.id },
         )
-        val entries = withDrawCounts(game, poolKey, sortedNewestFirst)
-        val fiveStars = entries.filter { it.record.rankType >= 5 }
+        val def = GachaPools.knownPoolDefs(game, archive).firstOrNull { it.key == poolKey }
+        val topRarity = def?.topRarity ?: 5
+        val entries = withDrawCounts(game, poolKey, sortedNewestFirst, archive)
+        val fiveStars = entries.filter { it.record.rankType >= topRarity }
         val limited = fiveStars.filter { !it.isSurinuked }
-        val hasNonFiveStar = sortedNewestFirst.any { it.rankType < 5 }
+        val hasNonTopRarity = sortedNewestFirst.any { it.rankType < topRarity }
         val hasExplicitPity = fiveStars.isNotEmpty() && fiveStars.all { it.record.pity != null }
         val total = when {
             sortedNewestFirst.isEmpty() -> explicitCurrentPity ?: 0
-            hasExplicitPity && !hasNonFiveStar ->
+            hasExplicitPity && !hasNonTopRarity ->
                 fiveStars.sumOf { it.drawCount } + (explicitCurrentPity ?: 0)
             else -> entries.size
         }
         val currentPity = explicitCurrentPity
-            ?: entries.indexOfFirst { it.record.rankType >= 5 }.let { if (it < 0) total else it }
+            ?: entries.indexOfFirst { it.record.rankType >= topRarity }.let { if (it < 0) total else it }
         val sumDraws = fiveStars.sumOf { it.drawCount }
         val average = if (fiveStars.isNotEmpty()) sumDraws.toDouble() / fiveStars.size else null
         val averageLimited = if (fiveStars.isNotEmpty()) sumDraws / maxOf(limited.size, 1) else null
-        val rate = standardHitRate(fiveStars, GachaPools.isSurinukable(game, poolKey))
-        val judged = appraisedLevel(averageLimited ?: 0, GachaPools.isSurinukable(game, poolKey))
-        val def = GachaPools.knownPoolDefs(game).firstOrNull { it.key == poolKey }
+        val surinukable = GachaPools.isSurinukable(game, poolKey, archive)
+        val rate = standardHitRate(fiveStars, surinukable)
+        val judged = appraisedLevel(averageLimited ?: 0, surinukable)
         return PoolStats(
             pool = GachaPool(
                 key = poolKey,
-                label = def?.label ?: GachaPools.poolLabel(game, poolKey),
+                label = def?.label ?: GachaPools.poolLabel(game, poolKey, archive),
                 surinukable = def?.surinukable ?: false,
+                archive = archive,
+                topRarity = topRarity,
             ),
             entries = entries,
             totalPulls = total,
@@ -350,9 +441,14 @@ object GachaStatsCalculator {
         )
     }
 
-    private fun withDrawCounts(game: Game, poolKey: String, newestFirst: List<GachaRecord>): List<GachaEntryView> {
-        val surinukable = GachaPools.isSurinukable(game, poolKey)
-        val label = GachaPools.poolLabel(game, poolKey)
+    private fun withDrawCounts(
+        game: Game,
+        poolKey: String,
+        newestFirst: List<GachaRecord>,
+        archive: GachaArchive,
+    ): List<GachaEntryView> {
+        val surinukable = GachaPools.isSurinukable(game, poolKey, archive)
+        val label = GachaPools.poolLabel(game, poolKey, archive)
         return newestFirst.mapIndexed { index, record ->
             val explicitPity = if (record.rankType >= 5) record.pity?.takeIf { it > 0 } else null
             val drawCount = if (explicitPity != null) {
@@ -416,8 +512,13 @@ object GachaStatsCalculator {
     }
 
     /** Whether a 5★ was a standard/off-banner ("歪了") pull. */
-    fun isSurinuked(game: Game, gachaType: String, record: GachaRecord): Boolean {
-        val surinukable = GachaPools.isSurinukable(game, gachaType)
+    fun isSurinuked(
+        game: Game,
+        gachaType: String,
+        record: GachaRecord,
+        archive: GachaArchive = GachaArchive.MAIN,
+    ): Boolean {
+        val surinukable = GachaPools.isSurinukable(game, gachaType, archive)
         return isSurinuked(game, gachaType, surinukable, record)
     }
 

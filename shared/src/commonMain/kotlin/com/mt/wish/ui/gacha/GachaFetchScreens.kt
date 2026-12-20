@@ -36,6 +36,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.unit.dp
 import com.mt.wish.data.GachaImportSummary
 import com.mt.wish.data.WishRepository
+import com.mt.wish.data.model.GachaArchive
 import com.mt.wish.data.model.GachaCodec
 import com.mt.wish.data.model.GachaPools
 import com.mt.wish.data.model.Game
@@ -58,6 +59,8 @@ import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+private data class FetchGameOption(val game: Game, val archive: GachaArchive, val label: String)
+
 @Composable
 fun GachaFetchScreen(
     repository: WishRepository,
@@ -77,15 +80,25 @@ fun GachaFetchScreen(
     val clipboard = LocalClipboardManager.current
     val selected = gachaProfiles.firstOrNull { it.uidWithGame == uiState.selectedProfileKey }
         ?: gachaProfiles.firstOrNull()
+    val fetchOptions = remember {
+        listOf(
+            FetchGameOption(Game.GENSHIN, GachaArchive.MAIN, "原神"),
+            FetchGameOption(Game.GENSHIN, GachaArchive.GENSHIN_UGC, "千星奇域"),
+            FetchGameOption(Game.STAR_RAIL, GachaArchive.MAIN, "星穹铁道"),
+            FetchGameOption(Game.ZENLESS, GachaArchive.MAIN, "绝区零"),
+        )
+    }
     var fetchGame by remember { mutableStateOf(selected?.game ?: Game.GENSHIN) }
+    var fetchArchive by remember { mutableStateOf(selected?.archive ?: GachaArchive.MAIN) }
     val urlState = rememberTextFieldState(initialText = "")
     val url = urlState.text.toString()
     val dialogState = remember { RetainedDialogState<String>() }
     var generatingUrl by remember { mutableStateOf(false) }
     TrackPageOverlay(dialogState.visible)
 
-    fun openReady(game: Game, urlText: String, profileId: String?) {
+    fun openReady(game: Game, archive: GachaArchive, urlText: String, profileId: String?) {
         uiState.pendingFetchGame = game
+        uiState.pendingFetchArchive = archive
         uiState.pendingFetchUrl = urlText
         uiState.pendingFetchProfileKey = profileId
         onOpenReady()
@@ -101,9 +114,12 @@ fun GachaFetchScreen(
             dialogState.show("抽卡链接缺少 authkey 参数")
             return
         }
-        val detected = GachaApi.detectGame(trimmed)
-        if (detected != null) fetchGame = detected
-        openReady(fetchGame, trimmed, null)
+        val target = GachaApi.detectTarget(trimmed)
+        if (target != null) {
+            fetchGame = target.first
+            fetchArchive = target.second
+        }
+        openReady(fetchGame, fetchArchive, trimmed, null)
     }
 
     fun pickImportFile() {
@@ -128,7 +144,13 @@ fun GachaFetchScreen(
         }
     }
 
-    val quickProfiles = accountProfiles.filter { it.game == fetchGame }
+    val quickProfiles = accountProfiles.filter {
+        if (fetchArchive == GachaArchive.GENSHIN_UGC) {
+            it.game == Game.GENSHIN
+        } else {
+            it.game == fetchGame
+        }
+    }
     val showCloudLink = (fetchGame == Game.GENSHIN || fetchGame == Game.STAR_RAIL) &&
         isCloudGachaSupported()
     val hasQuickActions = quickProfiles.isNotEmpty() || showCloudLink
@@ -141,12 +163,17 @@ fun GachaFetchScreen(
     ) {
         item(key = "game-selector") {
             GlassCard(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
+                val selectedOptionIndex = fetchOptions
+                    .indexOfFirst { it.game == fetchGame && it.archive == fetchArchive }
+                    .coerceAtLeast(0)
                 GlassDropdownPreference(
                     title = "游戏",
-                    items = Game.entries.map { it.shortName },
-                    selectedIndex = fetchGame.ordinal,
+                    items = fetchOptions.map { it.label },
+                    selectedIndex = selectedOptionIndex,
                     onSelectedIndexChange = { index ->
-                        fetchGame = Game.entries.getOrNull(index) ?: fetchGame
+                        val option = fetchOptions.getOrNull(index) ?: return@GlassDropdownPreference
+                        fetchGame = option.game
+                        fetchArchive = option.archive
                     },
                     backdrop = backdrop,
                 )
@@ -156,10 +183,10 @@ fun GachaFetchScreen(
             item(key = "quick-fetch-title") {
                 SmallTitle(
                     text = "快速获取",
-                    insideMargin = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                    insideMargin = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
                 )
             }
-            if (fetchGame == Game.STAR_RAIL && quickProfiles.isNotEmpty()) {
+            if (fetchGame == Game.STAR_RAIL && fetchArchive == GachaArchive.MAIN && quickProfiles.isNotEmpty()) {
                 item(key = "quick-fetch-notice") {
                     Footnote(
                         text = "星穹铁道账号直取仅包含五星跃迁记录与垫数，不包含三星、四星记录；建议使用云游戏或链接获取完整记录。",
@@ -176,19 +203,21 @@ fun GachaFetchScreen(
                                 summary = "${profile.uid} · ${profile.serverLabel}",
                                 enabled = !generatingUrl && !gachaBusy,
                                 onClick = {
-                                    if (profile.game == Game.STAR_RAIL) {
+                                    if (profile.game == Game.STAR_RAIL && fetchArchive == GachaArchive.MAIN) {
                                         openReady(
                                             game = profile.game,
+                                            archive = GachaArchive.MAIN,
                                             urlText = "",
                                             profileId = profile.id,
                                         )
                                     } else {
                                         generatingUrl = true
-                                        repository.generateGachaUrl(profile) { result ->
+                                        repository.generateGachaUrl(profile, archive = fetchArchive) { result ->
                                             generatingUrl = false
                                             result.onSuccess { generated ->
                                                 openReady(
                                                     game = profile.game,
+                                                    archive = fetchArchive,
                                                     urlText = generated,
                                                     profileId = null,
                                                 )
@@ -204,7 +233,7 @@ fun GachaFetchScreen(
                             ArrowPreference(
                                 title = "通过云游戏获取链接",
                                 summary = if (fetchGame == Game.GENSHIN) {
-                                    "打开云·原神的祈愿历史记录，自动探测链接"
+                                    "打开云·原神的祈愿或千星奇域历史记录，自动探测链接"
                                 } else {
                                     "打开云·星穹铁道的跃迁历史记录，自动探测链接"
                                 },
@@ -219,14 +248,14 @@ fun GachaFetchScreen(
         item(key = "file-fetch-title") {
             SmallTitle(
                 text = "从文件获取",
-                insideMargin = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                insideMargin = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
             )
         }
         item(key = "file-fetch") {
             GlassCard(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                 ArrowPreference(
                     title = "选择抽卡记录文件",
-                    summary = "支持 UIGF v4.1、SRGF v1.0、GIGF",
+                    summary = "支持 UIGF v4.2、v4.1、SRGF v1.0、GIGF",
                     onClick = ::pickImportFile,
                 )
             }
@@ -239,7 +268,7 @@ fun GachaFetchScreen(
                 SmallTitle(
                     text = "使用链接获取",
                     modifier = Modifier.weight(1f),
-                    insideMargin = PaddingValues(0.dp, 2.dp),
+                    insideMargin = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
                 )
                 Text(
                     text = "粘贴",
@@ -326,8 +355,11 @@ fun GachaFetchReadyScreen(
         accountProfiles.firstOrNull { it.id == id }
     }
     val fetchGame = quickProfile?.game ?: uiState.pendingFetchGame ?: Game.GENSHIN
+    val fetchArchive = uiState.pendingFetchArchive
     val pendingUrl = uiState.pendingFetchUrl
-    var chosenPools by remember { mutableStateOf(GachaApi.validPoolCodes(fetchGame).toSet()) }
+    var chosenPools by remember(fetchGame, fetchArchive) {
+        mutableStateOf(GachaApi.validPoolCodes(fetchGame, fetchArchive).toSet())
+    }
     var range by remember { mutableStateOf(GachaFetchRange.ALL) }
     var override by remember { mutableStateOf(true) }
 
@@ -336,6 +368,7 @@ fun GachaFetchReadyScreen(
             game = fetchGame,
             quickProfileKey = quickProfile?.id,
             url = pendingUrl,
+            archive = fetchArchive,
         )
         session.progress = "准备获取…"
         uiState.fetchSession = session
@@ -354,7 +387,7 @@ fun GachaFetchReadyScreen(
                 session.failed = true
             }
         }
-        if (quickProfile != null) {
+        if (quickProfile != null && fetchArchive == GachaArchive.MAIN) {
             repository.fetchGachaFromUid(
                 profile = quickProfile,
                 options = options,
@@ -369,6 +402,7 @@ fun GachaFetchReadyScreen(
                 options = options,
                 onProgress = onProgress,
                 onDone = onDone,
+                archive = fetchArchive,
             )
         }
         onOpenProgress()
@@ -410,14 +444,14 @@ fun GachaFetchReadyScreen(
                             }
                         }
                         Footnote(
-                            text = GachaPools.filterLabel(fetchGame),
+                            text = GachaPools.filterLabel(fetchGame, fetchArchive),
                             listHorizontalPadding = 16.dp,
                         )
                         GlassCard(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                             Column(modifier = Modifier.fillMaxWidth()) {
-                                GachaApi.validPoolCodes(fetchGame).forEach { code ->
+                                GachaApi.validPoolCodes(fetchGame, fetchArchive).forEach { code ->
                                     WishCheckboxPreference(
-                                        title = GachaApi.poolDisplayName(fetchGame, code),
+                                        title = GachaApi.poolDisplayName(fetchGame, code, fetchArchive),
                                         checked = code in chosenPools,
                                         onCheckedChange = { checked ->
                                             chosenPools = if (checked) chosenPools + code else chosenPools - code
@@ -436,7 +470,11 @@ fun GachaFetchReadyScreen(
                             Text("开始")
                         }
                         TextButton(
-                            text = if (quickProfile != null) "更换获取方式或粘贴记录 URL" else "粘贴另一个抽卡历史记录 URL",
+                            text = if (quickProfile != null && fetchArchive == GachaArchive.MAIN) {
+                                "更换获取方式或粘贴记录 URL"
+                            } else {
+                                "粘贴另一个抽卡历史记录 URL"
+                            },
                             onClick = onBackToUrl,
                             enabled = !gachaBusy,
                             modifier = Modifier.fillMaxWidth(),
@@ -529,16 +567,16 @@ fun GachaFetchResultScreen(
                             style = MiuixTheme.textStyles.footnote1,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Button(
                                 onClick = onRetry,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text("重试")
                             }
                             Button(
                                 onClick = onBackToUrl,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text("更换 URL")
                             }
@@ -555,19 +593,12 @@ fun GachaFetchResultScreen(
                                 Text(count.toString(), style = MiuixTheme.textStyles.footnote1)
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(
-                                onClick = onBackToUrl,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("初始化")
-                            }
-                            Button(
-                                onClick = onFinished,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("完成")
-                            }
+                        Button(
+                            onClick = onFinished,
+                            colors = ButtonDefaults.buttonColorsPrimary(),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("完成")
                         }
                     }
                 }

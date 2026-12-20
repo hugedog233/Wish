@@ -30,6 +30,10 @@ class MmkvSettingsStorage(
             todayPageMode = mode,
             acceptedUserAgreementVersion = kv.decodeInt(KEY_USER_AGREEMENT_VERSION, 0),
             acceptedPrivacyPolicyVersion = kv.decodeInt(KEY_PRIVACY_POLICY_VERSION, 0),
+            autoUpdateCheck = kv.decodeBool(KEY_AUTO_UPDATE_CHECK, true),
+            updateBetaChannel = kv.decodeBool(KEY_UPDATE_BETA_CHANNEL, false),
+            updateLastCheckAt = kv.decodeLong(KEY_UPDATE_LAST_CHECK_AT, 0L),
+            updatePromptedVersion = kv.decodeString(KEY_UPDATE_PROMPTED_VERSION, "").orEmpty(),
         )
     }
 
@@ -45,6 +49,10 @@ class MmkvSettingsStorage(
         kv.encodeString(KEY_TODAY_PAGE_MODE, settings.resolvedTodayPageMode.key)
         kv.encodeInt(KEY_USER_AGREEMENT_VERSION, settings.acceptedUserAgreementVersion)
         kv.encodeInt(KEY_PRIVACY_POLICY_VERSION, settings.acceptedPrivacyPolicyVersion)
+        kv.encodeBool(KEY_AUTO_UPDATE_CHECK, settings.autoUpdateCheck)
+        kv.encodeBool(KEY_UPDATE_BETA_CHANNEL, settings.updateBetaChannel)
+        kv.encodeLong(KEY_UPDATE_LAST_CHECK_AT, settings.updateLastCheckAt)
+        kv.encodeString(KEY_UPDATE_PROMPTED_VERSION, settings.updatePromptedVersion)
     }
 
     override fun deviceId(): String {
@@ -70,6 +78,10 @@ class MmkvSettingsStorage(
         private const val KEY_TODAY_GAME_PAGES_HIDDEN = "today_game_pages_hidden"
         private const val KEY_USER_AGREEMENT_VERSION = "legal_user_agreement_version"
         private const val KEY_PRIVACY_POLICY_VERSION = "legal_privacy_policy_version"
+        private const val KEY_AUTO_UPDATE_CHECK = "auto_update_check"
+        private const val KEY_UPDATE_BETA_CHANNEL = "update_beta_channel"
+        private const val KEY_UPDATE_LAST_CHECK_AT = "update_last_check_at"
+        private const val KEY_UPDATE_PROMPTED_VERSION = "update_prompted_version"
         private const val KEY_DEVICE_ID = "device_id"
 
         private fun decodeNameList(raw: String?): List<String> =

@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.mt.wish.data.GachaImportSummary
+import com.mt.wish.data.model.GachaArchive
 import com.mt.wish.data.model.GachaCodec
 import com.mt.wish.data.model.GachaProfile
 import com.mt.wish.data.model.GachaPools
@@ -19,6 +20,7 @@ class GachaFetchSession(
     val game: Game,
     val quickProfileKey: String?,
     val url: String,
+    val archive: GachaArchive = GachaArchive.MAIN,
 ) {
     var progress by mutableStateOf("")
     var summary by mutableStateOf<GachaImportSummary?>(null)
@@ -44,6 +46,7 @@ class GachaUiState {
     var cloudGetRequested by mutableStateOf(false)
     /** Pending fetch inputs carried from the URL route to the ready route. */
     var pendingFetchGame by mutableStateOf<Game?>(null)
+    var pendingFetchArchive by mutableStateOf(GachaArchive.MAIN)
     var pendingFetchUrl by mutableStateOf("")
     var pendingFetchProfileKey by mutableStateOf<String?>(null)
     /** Active online fetch carried from the progress route to the result route. */
@@ -62,8 +65,9 @@ class GachaUiState {
             selectedProfileKey = current.uidWithGame
             selectedPoolKey = null
         }
-        val defaultPool = GachaPools.knownPoolDefs(current.game).firstOrNull()?.key ?: "301"
-        if (selectedPoolKey == null || GachaPools.knownPoolDefs(current.game).none { it.key == selectedPoolKey }) {
+        val poolDefs = GachaPools.knownPoolDefs(current.game, current.archive)
+        val defaultPool = poolDefs.firstOrNull()?.key ?: "301"
+        if (selectedPoolKey == null || poolDefs.none { it.key == selectedPoolKey }) {
             selectedPoolKey = defaultPool
         }
         if (detailsPoolKey == null) detailsPoolKey = selectedPoolKey

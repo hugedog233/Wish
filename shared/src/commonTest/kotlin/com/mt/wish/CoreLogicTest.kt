@@ -2,6 +2,7 @@ package com.mt.wish
 
 import com.mt.wish.data.model.AppSettings
 import com.mt.wish.data.model.DailyNoteParser
+import com.mt.wish.data.model.GachaArchive
 import com.mt.wish.data.model.GachaCodec
 import com.mt.wish.data.model.GachaProfile
 import com.mt.wish.data.model.GachaRecord
@@ -26,6 +27,9 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import com.mt.wish.data.net.Signer
 import com.mt.wish.data.model.Region
 import kotlin.test.Test
@@ -304,7 +308,7 @@ class GachaCodecTest {
     }
 
     @Test
-    fun shiftsImportedTimeZoneToServerTimeZoneAndExportsSrgf() {
+    fun shiftsImportedTimeZoneToServerTimeZone() {
         assertEquals(
             "2024-01-01 13:00:00",
             com.mt.wish.data.model.GachaTime.shift("2024-01-01 00:00:00", -5, 8),
@@ -323,29 +327,79 @@ class GachaCodecTest {
             """.trimIndent(),
         )
         assertEquals("2024-01-01 08:00:00", imported.profiles.single().records.single().time)
+    }
 
-        val hsr = GachaProfile(
-            uid = "100000002",
-            game = Game.STAR_RAIL,
-            timezone = 8,
-            records = listOf(
-                GachaRecord(
-                    id = "100",
-                    gachaType = "11",
-                    itemId = "1308",
-                    name = "角色",
-                    rankType = 5,
-                    time = "2024-05-01 12:00:00",
-                    gachaId = "2024",
-                ),
-            ),
+    @Test
+    fun importsAndExportsUigfV42UgcArchive() {
+        val input = """
+            {
+              "info": {"export_app":"test","export_app_version":"1","export_timestamp":"0","version":"v4.2"},
+              "hk4e_ugc": [{
+                "uid":"100000001","lang":"zh-cn","timezone":8,
+                "list": [
+                  {"id":"250001","schedule_id":"12345","item_type":"互动动作","item_id":"250101",
+                   "item_name":"过来这边","rank_type":"3","time":"2025-01-02 03:04:05","op_gacha_type":"20011"}
+                ]
+              }]
+            }
+        """.trimIndent()
+        val imported = GachaCodec.importText(input)
+        assertEquals("UIGF v4", imported.format)
+        val profile = imported.profiles.single()
+        assertEquals(GachaArchive.GENSHIN_UGC, profile.archive)
+        assertEquals(Game.GENSHIN, profile.game)
+        assertEquals("hk4e_ugc-100000001", profile.uidWithGame)
+        val record = profile.records.single()
+        assertEquals("20011", record.gachaType)
+        assertEquals("12345", record.scheduleId)
+        assertEquals("250101", record.itemId)
+        assertEquals("过来这边", record.name)
+        assertEquals(3, record.rankType)
+
+        val exported = GachaCodec.exportUigfV4(listOf(profile), appVersion = "0.1.0", exportTimestamp = 123)
+        val root = Json.parseToJsonElement(exported).jsonObject
+        assertEquals("v4.2", root["info"]!!.jsonObject["version"]!!.jsonPrimitive.content)
+        val ugcList = root["hk4e_ugc"]!!.jsonArray.single().jsonObject["list"]!!.jsonArray
+        val exportedRecord = ugcList.single().jsonObject
+        assertEquals("250001", exportedRecord["id"]!!.jsonPrimitive.content)
+        assertEquals("12345", exportedRecord["schedule_id"]!!.jsonPrimitive.content)
+        assertEquals("250101", exportedRecord["item_id"]!!.jsonPrimitive.content)
+        assertEquals("20011", exportedRecord["op_gacha_type"]!!.jsonPrimitive.content)
+        assertEquals("过来这边", exportedRecord["item_name"]!!.jsonPrimitive.content)
+        val roundTrip = GachaCodec.importText(exported).profiles.single()
+        assertEquals(profile, roundTrip)
+
+        val exported41 = GachaCodec.exportUigfV4(
+            listOf(profile),
+            appVersion = "0.1.0",
+            exportTimestamp = 123,
+            previousFormat = "UIGF v4.1",
+            version = "v4.1",
         )
-        val srgf = GachaCodec.exportSrgfV1(hsr, appVersion = "0.1.0", exportTimestamp = 123)
-        val reimported = GachaCodec.importText(srgf)
-        assertEquals("SRGF v1", reimported.format)
-        assertEquals("100000002", reimported.profiles.single().uid)
-        assertEquals(5, reimported.profiles.single().records.single().rankType)
-        assertEquals("2024", reimported.profiles.single().records.single().gachaId)
+        val root41 = Json.parseToJsonElement(exported41).jsonObject
+        assertEquals("v4.1", root41["info"]!!.jsonObject["version"]!!.jsonPrimitive.content)
+        assertNull(root41["hk4e_ugc"])
+    }
+
+    @Test
+    fun ugcStandardPoolUsesFourStarTopRarity() {
+        val records = listOf(
+            GachaRecord("1", "1000", "250101", name = "过来这边", rankType = 4, time = "2025-01-01 00:00:00"),
+            GachaRecord("2", "1000", "250102", name = "单手叉腰", rankType = 3, time = "2025-01-02 00:00:00"),
+            GachaRecord("3", "1000", "250103", name = "双手叉腰", rankType = 4, time = "2025-01-03 00:00:00"),
+        )
+        val stats = GachaStatsCalculator.computePool(
+            game = Game.GENSHIN,
+            poolKey = "1000",
+            rawRecords = records,
+            archive = GachaArchive.GENSHIN_UGC,
+        )
+        assertEquals("常驻颂愿", stats.pool.label)
+        assertEquals(4, stats.pool.topRarity)
+        assertEquals(2, stats.fiveStars.size)
+        assertEquals(3, stats.totalPulls)
+        assertEquals(0, stats.currentPity)
+        assertEquals(1.5, stats.averagePity)
     }
 }
 
@@ -786,6 +840,16 @@ class CloudGachaTest {
         val url = "https://hk4e-api.mihoyo.com/event/gacha_info/api/getGachaLog" +
             "?authkey_ver=1&sign_type=2&authkey=xyz&region=cn_gf01"
         assertEquals(url, CloudGacha.extractLink(url))
+    }
+
+    @Test
+    fun extractsGenshinUgcWishHistoryUrl() {
+        val api = "https://public-operation-hk4e.mihoyo.com/gacha_info/api/getBeyondGachaLog" +
+            "?authkey_ver=1&sign_type=2&auth_appid=webview_gacha&authkey=abc&region=cn_gf01"
+        assertEquals(api, CloudGacha.extractLink("GET $api HTTP/1.1"))
+        val web = "https://webstatic.mihoyo.com/hk4e/event/e20250716gacha/index.html" +
+            "?authkey_ver=1&sign_type=2&authkey=xyz&region=cn_gf01"
+        assertEquals(web, CloudGacha.extractLink(web))
     }
 
     @Test

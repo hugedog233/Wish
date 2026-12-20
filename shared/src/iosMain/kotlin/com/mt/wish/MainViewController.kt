@@ -21,7 +21,7 @@ fun MainViewController(): platform.UIKit.UIViewController {
         settingsStorage = createSettingsStorage(),
     )
     val info = platform.Foundation.NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleShortVersionString")
-    val appVersion = (info as? String)?.takeIf { it.isNotBlank() } ?: "1.0.0"
+    val appVersion = (info as? String)?.takeIf { it.isNotBlank() } ?: "1.0.1"
     return ComposeUIViewController {
         WishRoot(repository = repository, appVersion = appVersion)
     }

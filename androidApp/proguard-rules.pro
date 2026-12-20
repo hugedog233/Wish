@@ -43,6 +43,11 @@
     <init>();
 }
 
+# sqlite-bundled registers JNI natives through classes named BundledSQLiteDriverKt,
+# BundledSQLiteConnectionKt and BundledSQLiteStatementKt. Keep the package unrenamed and its native
+# holders alive even if dependency metadata is not merged by a build path.
+-keep class androidx.sqlite.driver.bundled.** { *; }
+
 # Ktor discovers its OkHttp engine through ServiceLoader on JVM/Android. The interface name is also
 # the META-INF/services resource name, so it must stay unrenamed.
 -keep class io.ktor.client.HttpClientEngineContainer { *; }

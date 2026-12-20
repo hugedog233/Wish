@@ -1,5 +1,6 @@
 package com.mt.wish
 
+import com.mt.wish.data.model.GachaArchive
 import com.mt.wish.data.model.GachaRecord
 import com.mt.wish.data.model.GachaStatsCalculator
 import com.mt.wish.data.model.Game
@@ -267,6 +268,91 @@ class GachaUidFetchTest {
         assertEquals(1, fetched.records.size)
         assertEquals(5, fetched.records[0].rankType)
         assertEquals("2", fetched.records[0].gachaType)
+    }
+
+    @Test
+    fun detectsAndFetchesGenshinUgcBeyondGacha() = runTest {
+        assertEquals(
+            Game.GENSHIN to GachaArchive.GENSHIN_UGC,
+            GachaApi.detectTarget(
+                "https://webstatic.mihoyo.com/hk4e/event/e20250716gacha/index.html?authkey=k",
+            ),
+        )
+        assertEquals(
+            GachaArchive.GENSHIN_UGC,
+            GachaApi.detectArchive(
+                "https://public-operation-hk4e.mihoyo.com/gacha_info/api/getBeyondGachaLog?authkey=k",
+            ),
+        )
+        val requests = mutableListOf<FakeRequest>()
+        val fake = object : HttpClient() {
+            override suspend fun execute(
+                method: String,
+                url: String,
+                headers: Map<String, String>,
+                body: String?,
+            ): HttpResult {
+                requests += FakeRequest(method, url, headers, body)
+                return when {
+                    url == "https://api-takumi.mihoyo.com/binding/api/genAuthKey" -> HttpResult(
+                        code = 200,
+                        body = """{"retcode":0,"message":"OK","data":{"authkey":"ugc+key=","authkey_ver":1,"sign_type":2}}""",
+                    )
+
+                    url.contains("getBeyondGachaLog") -> {
+                        if (url.contains("end_id=0")) {
+                            HttpResult(
+                                code = 200,
+                                body = """{"retcode":0,"message":"OK","data":{"total":1,"list":[
+                                  {"uid":"100000001","id":"250001","region":"cn_gf01","op_gacha_type":"20011",
+                                   "schedule_id":"12345","item_type":"互动动作","item_id":"250101",
+                                   "item_name":"过来这边","rank_type":"3","time":"2025-01-02 03:04:05","is_up":"0"}
+                                ]}}""",
+                            )
+                        } else {
+                            HttpResult(code = 200, body = """{"retcode":0,"message":"OK","data":{"total":1,"list":[]}}""")
+                        }
+                    }
+
+                    else -> HttpResult(404, "")
+                }
+            }
+        }
+        val api = GachaApi(fake)
+        val generated = api.generateGachaUrl(
+            cookie = "mid=M; stoken=S;",
+            uid = "100000001",
+            server = "cn_gf01",
+            game = Game.GENSHIN,
+            deviceId = "device",
+            archive = GachaArchive.GENSHIN_UGC,
+        )
+        assertTrue(generated.startsWith("https://public-operation-hk4e.mihoyo.com/gacha_info/api/getBeyondGachaLog?"))
+        assertTrue(generated.contains("gacha_type=1000"))
+        assertTrue(generated.contains("authkey=ugc%2Bkey%3D"))
+
+        val fetched = api.fetchFromUrl(
+            url = generated,
+            game = Game.GENSHIN,
+            options = GachaFetchOptions(chosenPools = setOf("1000")),
+            archive = GachaArchive.GENSHIN_UGC,
+        )
+        val recordRequests = requests.drop(1)
+        assertEquals(2, recordRequests.size)
+        val firstUrl = recordRequests[0].url
+        assertTrue(firstUrl.startsWith("https://public-operation-hk4e.mihoyo.com/gacha_info/api/getBeyondGachaLog?"))
+        assertTrue(firstUrl.contains("gacha_type=1000"))
+        assertTrue(firstUrl.contains("size=5"))
+        assertTrue(firstUrl.contains("end_id=0"))
+        assertEquals("100000001", fetched.uid)
+        assertEquals(1, fetched.records.size)
+        val record = fetched.records.single()
+        assertEquals("250001", record.id)
+        assertEquals("20011", record.gachaType)
+        assertEquals("250101", record.itemId)
+        assertEquals("过来这边", record.name)
+        assertEquals(3, record.rankType)
+        assertEquals("12345", record.scheduleId)
     }
 
     private data class FakeRequest(

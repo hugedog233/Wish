@@ -23,6 +23,10 @@ object AppUpdateConfig {
     const val LATEST_RELEASE_URL =
         "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
 
+    /** Release-list endpoint used by the Beta channel; `latest` excludes pre-releases. */
+    const val RELEASES_URL =
+        "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases?per_page=30"
+
     const val RELEASES_PAGE_URL =
         "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
 
@@ -146,7 +150,12 @@ data class AppUpdateInfo(
     val releaseUrl: String,
     /** Gitee asset URL first, then the fallback GitHub asset URL for the current platform. */
     val downloadUrls: List<String>,
-)
+    val fileSize: Long = 0L,
+    val isPreRelease: Boolean = false,
+) {
+    /** Stable and beta releases of the same version are prompted independently. */
+    val promptKey: String get() = if (isPreRelease) "$versionName#beta" else versionName
+}
 
 sealed interface AppUpdateCheckResult {
     data class Available(val info: AppUpdateInfo) : AppUpdateCheckResult
@@ -185,13 +194,18 @@ class AppUpdateApi(
     suspend fun checkForUpdate(
         currentVersion: String,
         platform: UpdatePlatform = currentUpdatePlatform(),
+        includePreRelease: Boolean = false,
     ): AppUpdateCheckResult {
         val current = AppVersion.parse(currentVersion)
             ?: return AppUpdateCheckResult.Failed("当前版本号格式无法识别")
         val response = try {
             http.execute(
                 method = "GET",
-                url = AppUpdateConfig.LATEST_RELEASE_URL,
+                url = if (includePreRelease) {
+                    AppUpdateConfig.RELEASES_URL
+                } else {
+                    AppUpdateConfig.LATEST_RELEASE_URL
+                },
                 headers = mapOf(
                     "Accept" to "application/vnd.github+json",
                     "X-GitHub-Api-Version" to "2022-11-28",
@@ -211,6 +225,7 @@ class AppUpdateApi(
                 AppUpdateCheckResult.Failed("请求过于频繁，请稍后再试")
             response.code !in 200..299 ->
                 AppUpdateCheckResult.Failed("检查更新失败（HTTP ${response.code}）")
+            includePreRelease -> parseReleases(response.body, current, platform)
             else -> parseRelease(response.body, current, platform)
         }
     }
@@ -226,6 +241,34 @@ class AppUpdateApi(
         val version = AppVersion.parse(release.tagName)
             ?: return AppUpdateCheckResult.Failed("更新版本标签无法解析")
         if (version <= current) return AppUpdateCheckResult.UpToDate
+        return AppUpdateCheckResult.Available(releaseToInfo(release, version, platform))
+    }
+
+    /** The Beta channel's list: the highest non-draft release (pre-releases included) wins. */
+    internal fun parseReleases(
+        body: String,
+        current: AppVersion,
+        platform: UpdatePlatform = currentUpdatePlatform(),
+    ): AppUpdateCheckResult {
+        val releases = runCatching { json.decodeFromString<List<GitHubReleaseDto>>(body) }.getOrNull()
+            ?: return AppUpdateCheckResult.Failed("更新服务返回的数据无法解析")
+        if (releases.isEmpty()) return AppUpdateCheckResult.UpToDate
+        var best: Pair<AppVersion, AppUpdateInfo>? = null
+        for (release in releases) {
+            if (release.draft) continue
+            val version = AppVersion.parse(release.tagName) ?: continue
+            if (version <= current) continue
+            val info = releaseToInfo(release, version, platform)
+            if (best == null || version > best.first) best = version to info
+        }
+        return best?.let { AppUpdateCheckResult.Available(it.second) } ?: AppUpdateCheckResult.UpToDate
+    }
+
+    private fun releaseToInfo(
+        release: GitHubReleaseDto,
+        version: AppVersion,
+        platform: UpdatePlatform,
+    ): AppUpdateInfo {
         val asset = pickAsset(release.assets, platform)
         val downloadUrls = buildList {
             if (asset != null) {
@@ -233,17 +276,17 @@ class AppUpdateApi(
                 add(asset.browserDownloadUrl)
             }
         }.distinct()
-        return AppUpdateCheckResult.Available(
-            AppUpdateInfo(
-                versionName = version.displayName,
-                versionCode = version.code ?: 0,
-                tagName = release.tagName,
-                changelog = release.body.trim(),
-                publishedAt = release.publishedAt?.take(10),
-                releaseUrl = AppUpdateConfig.giteeReleaseUrl(release.htmlUrl)
-                    ?: AppUpdateConfig.GITEE_RELEASES_PAGE_URL,
-                downloadUrls = downloadUrls,
-            ),
+        return AppUpdateInfo(
+            versionName = version.displayName,
+            versionCode = version.code ?: 0,
+            tagName = release.tagName,
+            changelog = release.body.trim(),
+            publishedAt = release.publishedAt?.take(10),
+            releaseUrl = AppUpdateConfig.giteeReleaseUrl(release.htmlUrl)
+                ?: AppUpdateConfig.GITEE_RELEASES_PAGE_URL,
+            downloadUrls = downloadUrls,
+            fileSize = asset?.size ?: 0L,
+            isPreRelease = release.prerelease || version.preRelease != null,
         )
     }
 

@@ -25,6 +25,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.mt.wish.data.model.GachaArchive
 import com.mt.wish.data.model.Game
 import com.mt.wish.data.model.PoolStats
 import com.mt.wish.ui.components.WishEmptyState
@@ -49,10 +50,14 @@ private fun gachaBarColor(drawCount: Int, dark: Boolean): Color = when {
 }
 
 @Composable
-private fun NoFiveStarText() {
+private fun NoFiveStarText(archive: GachaArchive, poolKey: String) {
     WishEmptyState(
         icon = MiuixIcons.Symbol.CoolFeatures.toImageVector(),
-        text = "尚未搜索到五星角色或武器",
+        text = when {
+            archive == GachaArchive.GENSHIN_UGC && poolKey == "1000" -> "常驻颂愿最高为四星"
+            archive == GachaArchive.GENSHIN_UGC -> "尚未搜索到五星颂愿物品"
+            else -> "尚未搜索到五星角色或武器"
+        },
         compact = true,
         modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
     )
@@ -62,7 +67,7 @@ private fun NoFiveStarText() {
 fun GachaChartHorizontalForGame(stats: PoolStats, game: Game) {
     val fiveStars = stats.fiveStars
     if (fiveStars.isEmpty()) {
-        NoFiveStarText()
+        NoFiveStarText(stats.pool.archive, stats.pool.key)
         return
     }
     val average = fiveStars.sumOf { it.drawCount } / maxOf(fiveStars.size, 1)
@@ -181,6 +186,7 @@ fun GachaChartHorizontalForGame(stats: PoolStats, game: Game) {
                         itemId = entry.record.itemId,
                         rank = entry.record.rankType,
                         size = 32.dp,
+                        archive = stats.pool.archive,
                     )
                 }
             }
@@ -194,7 +200,7 @@ fun GachaChartHorizontalForGame(stats: PoolStats, game: Game) {
 fun GachaChartVertical(stats: PoolStats, game: Game) {
     val fiveStars = stats.fiveStars
     if (fiveStars.isEmpty()) {
-        NoFiveStarText()
+        NoFiveStarText(stats.pool.archive, stats.pool.key)
         return
     }
     val average = fiveStars.sumOf { it.drawCount } / maxOf(fiveStars.size, 1)
@@ -249,6 +255,7 @@ fun GachaChartVertical(stats: PoolStats, game: Game) {
                         itemId = entry.record.itemId,
                         rank = entry.record.rankType,
                         size = 48.dp,
+                        archive = stats.pool.archive,
                     )
                 }
                 Spacer(Modifier.width(12.dp))
@@ -270,7 +277,7 @@ fun GachaChartVertical(stats: PoolStats, game: Game) {
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = entry.nameFor(game),
+                            text = entry.nameFor(game, stats.pool.archive),
                             style = MiuixTheme.textStyles.footnote2,
                             color = labelColor,
                             maxLines = 1,

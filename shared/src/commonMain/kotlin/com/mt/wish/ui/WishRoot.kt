@@ -26,6 +26,7 @@ import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -61,6 +62,7 @@ import com.mt.wish.ui.components.LocalPageScrollBarHost
 import com.mt.wish.ui.components.LocalPageScrollBehavior
 import com.mt.wish.ui.components.LocalPageScrollKey
 import com.mt.wish.ui.components.PageScrollBarHost
+import com.mt.wish.ui.components.RemoteImageLoader
 import com.mt.wish.ui.components.rememberIsWideScreen
 import com.mt.wish.ui.components.rememberShouldExpandNavigationRail
 import com.mt.wish.ui.components.WishSegmentedTabRow
@@ -89,7 +91,10 @@ import com.mt.wish.ui.profiles.ProfileManagerScreen
 import com.mt.wish.ui.profiles.ProfileQrLoginScreen
 import com.mt.wish.ui.settings.SettingsScreen
 import com.mt.wish.ui.settings.TodayPageManagementScreen
+import com.mt.wish.ui.settings.UpdateSettingsScreen
 import com.mt.wish.ui.theme.WishTheme
+import com.mt.wish.ui.update.UpdateManager
+import com.mt.wish.ui.update.UpdatePromptDialog
 import com.mt.wish.ui.today.TodayScreen
 import com.mt.wish.ui.utils.UtilsScreen
 import kotlinx.serialization.Serializable
@@ -226,6 +231,9 @@ sealed interface WishRoute : NavKey {
     data object Licenses : WishRoute
 
     @Serializable
+    data object UpdateSettings : WishRoute
+
+    @Serializable
     data object About : WishRoute
 }
 
@@ -260,6 +268,22 @@ fun WishRoot(
         acceptedUserAgreementVersion = settings.acceptedUserAgreementVersion,
         acceptedPrivacyPolicyVersion = settings.acceptedPrivacyPolicyVersion,
     )
+    val updatePlatform = rememberUpdatePlatformActions()
+    val updateManager = remember(repository, appVersion, updatePlatform) {
+        UpdateManager(repository = repository, appVersion = appVersion, platform = updatePlatform)
+    }
+    DisposableEffect(updateManager) {
+        onDispose { updateManager.close() }
+    }
+    LaunchedEffect(updateManager, pendingLegal.isEmpty()) {
+        updateManager.onConsentChanged()
+        if (pendingLegal.isEmpty()) updateManager.onForeground()
+    }
+    LaunchedEffect(updateManager, updatePlatform) {
+        updatePlatform.updateOpenRequests.collect {
+            updateManager.onNotificationOpened()
+        }
+    }
     WishTheme(settings = settings) {
         if (pendingLegal.isNotEmpty()) {
             LegalConsentScreen(
@@ -281,7 +305,7 @@ fun WishRoot(
                 },
             )
         } else {
-            WishContent(repository = repository, appVersion = appVersion)
+            WishContent(repository = repository, appVersion = appVersion, updateManager = updateManager)
         }
     }
 }
@@ -291,6 +315,7 @@ fun WishRoot(
 private fun WishContent(
     repository: WishRepository,
     appVersion: String,
+    updateManager: UpdateManager,
 ) {
     val settings by repository.settings.collectAsState()
     val refreshingAll by repository.refreshingAll.collectAsState()
@@ -705,6 +730,7 @@ private fun WishContent(
                                                     onOpenTodayManagement = { push(WishRoute.TodayPageManagement) },
                                                     onOpenProfiles = { push(WishRoute.Profiles) },
                                                     onOpenFaq = { push(WishRoute.Faq) },
+                                                    onOpenUpdateSettings = { push(WishRoute.UpdateSettings) },
                                                     onAbout = { push(WishRoute.About) },
                                                 )
                                             }
@@ -1299,6 +1325,25 @@ private fun WishContent(
                             }
                         }
 
+                        entry<WishRoute.UpdateSettings> {
+                            WishPageFrame(
+                                title = "更新设置",
+                                scrollKey = WishRoute.UpdateSettings,
+                                showBack = true,
+                                onBack = pop,
+                            ) { contentPadding, _, _ ->
+                                PageWidth {
+                                    val listState = rememberLazyListState()
+                                    UpdateSettingsScreen(
+                                        repository = repository,
+                                        manager = updateManager,
+                                        listState = listState,
+                                        contentPadding = contentPadding,
+                                    )
+                                }
+                            }
+                        }
+
                         entry<WishRoute.About> {
                             WishPageFrame(
                                 title = "关于 Wish",
@@ -1310,6 +1355,7 @@ private fun WishContent(
                                     val listState = rememberLazyListState()
                                     AboutScreen(
                                         appVersion = appVersion,
+                                        updateManager = updateManager,
                                         listState = listState,
                                         contentPadding = contentPadding,
                                         pageBackdrop = pageBackdrop,
@@ -1317,7 +1363,10 @@ private fun WishContent(
                                         onOpenPrivacyPolicy = { push(WishRoute.PrivacyPolicy) },
                                         onOpenLicenses = { push(WishRoute.Licenses) },
                                         onWithdrawConsent = { clearLocalData ->
-                                            if (clearLocalData) repository.clearAllLocalData()
+                                            if (clearLocalData) {
+                                                RemoteImageLoader.clearMemoryCache()
+                                                repository.clearAllLocalData()
+                                            }
                                             repository.updateSettings {
                                                 it.copy(
                                                     acceptedUserAgreementVersion = 0,
@@ -1499,6 +1548,7 @@ private fun WishContent(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
+                UpdatePromptDialog(manager = updateManager, backdrop = surfaceBackdrop)
             }
         }
     }

@@ -168,5 +168,21 @@ private const val captureScript = """
       });
     }
   } catch(e) {}
+  try {
+    var push = history.pushState;
+    history.pushState = function(){
+      var result = push.apply(this, arguments);
+      report(String(location.href));
+      return result;
+    };
+    var replace = history.replaceState;
+    history.replaceState = function(){
+      var result = replace.apply(this, arguments);
+      report(String(location.href));
+      return result;
+    };
+    window.addEventListener('hashchange', function(){ report(String(location.href)); });
+    window.addEventListener('popstate', function(){ report(String(location.href)); });
+  } catch(e) {}
 })();
 """

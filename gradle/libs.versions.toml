@@ -1,5 +1,5 @@
 [versions]
-wish-version-name = "1.0.0"
+wish-version-name = "1.0.1"
 
 # Android SDK
 compileSdk = "37"
@@ -22,6 +22,7 @@ mmkv = "2.5.0"
 room3 = "3.0.3"
 sqlite = "2.7.1"
 ksp = "2.3.12"
+androidx-work = "2.12.0"
 
 # Tests
 junit = "4.13.2"
@@ -50,6 +51,7 @@ ktor-client-darwin = { module = "io.ktor:ktor-client-darwin", version.ref = "kto
 
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "core-ktx" }
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity-compose" }
+androidx-work-runtime-ktx = { module = "androidx.work:work-runtime-ktx", version.ref = "androidx-work" }
 mmkv-kmp = { module = "com.tencent:mmkv-kmp", version.ref = "mmkv" }
 androidx-room3-runtime = { module = "androidx.room3:room3-runtime", version.ref = "room3" }
 androidx-room3-compiler = { module = "androidx.room3:room3-compiler", version.ref = "room3" }

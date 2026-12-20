@@ -6,10 +6,12 @@ import com.mt.wish.data.db.CachedNoteEntity
 import com.mt.wish.data.db.GachaProfileMetaEntity
 import com.mt.wish.data.db.GachaRecordEntity
 import com.mt.wish.data.db.ProfileEntity
+import com.mt.wish.data.db.UgcGachaRecordEntity
 import com.mt.wish.data.db.WishDao
 import com.mt.wish.data.model.AppSettings
 import com.mt.wish.data.model.CachedNote
 import com.mt.wish.data.model.DailyNote
+import com.mt.wish.data.model.GachaArchive
 import com.mt.wish.data.model.GachaMeta
 import com.mt.wish.data.model.GachaProfile
 import com.mt.wish.data.model.GachaRecord
@@ -17,6 +19,7 @@ import com.mt.wish.data.model.Game
 import com.mt.wish.data.model.InGameEvent
 import com.mt.wish.data.model.Profile
 import com.mt.wish.data.model.Servers
+import com.mt.wish.data.model.UgcGachaMeta
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -51,7 +54,7 @@ interface WishStorage {
 
     suspend fun loadCachedImage(url: String): CachedImageData?
     suspend fun saveCachedImage(url: String, bytes: ByteArray, fetchedAt: Long)
-    suspend fun clearExpiredImages(cutoff: Long)
+    suspend fun deleteCachedImages(urls: Collection<String>)
     suspend fun clearAllCachedImages()
 }
 
@@ -79,13 +82,12 @@ class RoomWishStorage(private val dao: WishDao) : WishStorage {
 
     override suspend fun loadGachaProfiles(): List<GachaProfile> {
         val records = dao.loadGachaRecords()
-        if (records.isEmpty()) return emptyList()
         val metaByProfile = dao.loadGachaProfileMeta().associate { entity ->
             (entity.game to entity.uid) to runCatching {
                 json.decodeFromString<Map<String, Int>>(entity.currentPityJson)
             }.getOrDefault(emptyMap())
         }
-        return records.groupBy { it.game to it.uid }
+        val mainProfiles = records.groupBy { it.game to it.uid }
             .map { (key, rows) ->
                 val game = runCatching { Game.valueOf(key.first) }.getOrDefault(Game.GENSHIN)
                 val uid = key.second
@@ -97,13 +99,26 @@ class RoomWishStorage(private val dao: WishDao) : WishStorage {
                     currentPity = metaByProfile[key].orEmpty(),
                 )
             }
-            .sortedWith(compareBy({ it.game.ordinal }, { it.uid }))
+        val ugcProfiles = dao.loadUgcGachaRecords().groupBy { it.uid }
+            .map { (uid, rows) ->
+                GachaProfile(
+                    uid = uid,
+                    game = Game.GENSHIN,
+                    timezone = Servers.timeZoneDelta(Servers.detect(uid, Game.GENSHIN)),
+                    records = rows.map { UgcGachaMeta.repair(it.toModel()) },
+                    archive = GachaArchive.GENSHIN_UGC,
+                )
+            }
+        return (mainProfiles + ugcProfiles)
+            .sortedWith(compareBy({ it.game.ordinal }, { it.archive.ordinal }, { it.uid }))
     }
 
     override suspend fun replaceGachaProfiles(profiles: List<GachaProfile>) {
         dao.deleteAllGachaRecords()
         dao.deleteAllGachaProfileMeta()
-        val rows = profiles.flatMap { profile ->
+        dao.deleteAllUgcGachaRecords()
+        val mainProfiles = profiles.filter { it.archive == GachaArchive.MAIN }
+        val rows = mainProfiles.flatMap { profile ->
             profile.records.map { record ->
                 GachaRecordEntity(
                     game = profile.game.name,
@@ -122,7 +137,7 @@ class RoomWishStorage(private val dao: WishDao) : WishStorage {
             }
         }
         if (rows.isNotEmpty()) dao.insertGachaRecords(rows)
-        val metaRows = profiles.filter { it.currentPity.isNotEmpty() }.map { profile ->
+        val metaRows = mainProfiles.filter { it.currentPity.isNotEmpty() }.map { profile ->
             GachaProfileMetaEntity(
                 game = profile.game.name,
                 uid = profile.uid,
@@ -130,6 +145,22 @@ class RoomWishStorage(private val dao: WishDao) : WishStorage {
             )
         }
         if (metaRows.isNotEmpty()) dao.insertGachaProfileMeta(metaRows)
+        val ugcRows = profiles.filter { it.archive == GachaArchive.GENSHIN_UGC }.flatMap { profile ->
+            profile.records.map { record ->
+                UgcGachaRecordEntity(
+                    uid = profile.uid,
+                    recordId = record.id,
+                    scheduleId = record.scheduleId,
+                    gachaType = record.gachaType,
+                    itemId = record.itemId,
+                    itemType = record.itemType,
+                    name = record.name,
+                    rankType = record.rankType,
+                    time = record.time,
+                )
+            }
+        }
+        if (ugcRows.isNotEmpty()) dao.insertUgcGachaRecords(ugcRows)
     }
 
     override suspend fun loadCachedNotes(): Map<String, CachedNote> =
@@ -203,8 +234,9 @@ class RoomWishStorage(private val dao: WishDao) : WishStorage {
         )
     }
 
-    override suspend fun clearExpiredImages(cutoff: Long) {
-        dao.deleteExpiredImages(cutoff)
+    override suspend fun deleteCachedImages(urls: Collection<String>) {
+        if (urls.isEmpty()) return
+        urls.toList().chunked(500).forEach { dao.deleteCachedImages(it) }
     }
 
     override suspend fun clearAllCachedImages() {
@@ -257,4 +289,17 @@ private fun GachaRecordEntity.toModel() = GachaRecord(
     gachaId = gachaId,
     count = count,
     pity = pity,
+)
+
+private fun UgcGachaRecordEntity.toModel() = GachaRecord(
+    id = recordId,
+    gachaType = gachaType,
+    itemId = itemId,
+    itemType = itemType,
+    name = name,
+    rankType = rankType,
+    time = time,
+    gachaId = "0",
+    count = 1,
+    scheduleId = scheduleId,
 )

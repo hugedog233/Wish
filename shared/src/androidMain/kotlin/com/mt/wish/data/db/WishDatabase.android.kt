@@ -13,8 +13,10 @@ object AndroidPlatform {
 
     fun init(context: Context) {
         val application = context.applicationContext
-        appContext = application
-        MMKV.initialize(application)
+        if (appContext !== application) {
+            appContext = application
+            MMKV.initialize(application)
+        }
     }
 
     internal fun requireContext(): Context =

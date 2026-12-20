@@ -1,11 +1,15 @@
 package com.mt.wish.ui
 
+import android.Manifest
+import android.app.Activity
 import android.content.ContentValues
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.activity.compose.BackHandler
@@ -17,9 +21,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.mt.wish.data.update.AppUpdateInfo
 import com.mt.wish.data.update.AppVersion
 import com.mt.wish.data.update.cleanupAndroidUpdateCache
+import kotlinx.coroutines.flow.Flow
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -127,6 +134,32 @@ actual fun rememberUpdatePlatformActions(): UpdatePlatformActions {
     return remember(context) {
         object : UpdatePlatformActions {
             override val supportsInAppInstall: Boolean = true
+            override val supportsBackgroundUpdateCheck: Boolean = true
+            override val updateOpenRequests: Flow<Unit> = AndroidUpdateNotifications.openRequests
+
+            override fun scheduleBackgroundUpdateCheck(enabled: Boolean, consentGranted: Boolean) {
+                scheduleAndroidUpdateCheck(context, enabled, consentGranted)
+            }
+
+            override fun notifyUpdateAvailable(info: AppUpdateInfo) {
+                AndroidUpdateNotifier.showAvailable(context, info)
+            }
+
+            override fun cancelUpdateAvailableNotification() {
+                AndroidUpdateNotifier.cancelAvailable(context)
+            }
+
+            override fun requestUpdateNotificationPermission() {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    context.findActivity()?.requestPermissions(
+                        arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                        UPDATE_NOTIFICATION_PERMISSION_REQUEST,
+                    )
+                }
+            }
 
             override suspend fun downloadAndInstall(
                 downloadUrls: List<String>,
@@ -135,9 +168,16 @@ actual fun rememberUpdatePlatformActions(): UpdatePlatformActions {
                 onProgress: (Float?) -> Unit,
             ): UpdateInstallResult = withContext(Dispatchers.IO) {
                 cleanupAndroidUpdateCache(context)
+                AndroidUpdateNotifier.cancelAvailable(context)
                 if (downloadUrls.isEmpty()) {
+                    AndroidUpdateNotifier.showDownloadFailed(
+                        context,
+                        versionName,
+                        "当前版本未提供 APK 安装包",
+                    )
                     return@withContext UpdateInstallResult.Failed("当前版本未提供 APK 安装包，请前往发布页下载。")
                 }
+                AndroidUpdateNotifier.showDownloading(context, versionName, 0, indeterminate = true)
                 val dir = File(context.filesDir, "updates").apply { mkdirs() }
                 val safeVersion = versionName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "update" }
                 val target = File(dir, "wish-$safeVersion.apk")
@@ -149,6 +189,13 @@ actual fun rememberUpdatePlatformActions(): UpdatePlatformActions {
                     try {
                         downloadUpdateFile(url, part, versionName) { progress ->
                             withContext(Dispatchers.Main.immediate) { onProgress(progress) }
+                            val percent = progress?.let { (it * 100).toInt().coerceIn(0, 100) }
+                            AndroidUpdateNotifier.showDownloading(
+                                context,
+                                versionName,
+                                percent ?: 0,
+                                indeterminate = percent == null,
+                            )
                         }
                         if (part.length() <= 0L) error("文件为空")
                         if (target.exists()) target.delete()
@@ -160,6 +207,7 @@ actual fun rememberUpdatePlatformActions(): UpdatePlatformActions {
                         break
                     } catch (e: CancellationException) {
                         runCatching { part.delete() }
+                        AndroidUpdateNotifier.cancelProgress(context)
                         throw e
                     } catch (e: Exception) {
                         runCatching { part.delete() }
@@ -167,32 +215,28 @@ actual fun rememberUpdatePlatformActions(): UpdatePlatformActions {
                     }
                 }
                 if (!downloaded) {
-                    return@withContext UpdateInstallResult.Failed(
-                        "下载更新失败：${lastError ?: "请检查网络连接"}",
-                    )
+                    val message = "下载更新失败：${lastError ?: "请检查网络连接"}"
+                    AndroidUpdateNotifier.showDownloadFailed(context, versionName, message)
+                    return@withContext UpdateInstallResult.Failed(message)
                 }
 
                 val validation = verifyUpdateApk(context, target, versionName, versionCode)
                 if (validation != null) {
                     runCatching { target.delete() }
+                    AndroidUpdateNotifier.showDownloadFailed(context, versionName, validation)
                     return@withContext UpdateInstallResult.Failed(validation)
                 }
-                return@withContext try {
-                    val uri = FileProvider.getUriForFile(
+                val result = launchUpdateInstaller(context, target)
+                if (result is UpdateInstallResult.Started) {
+                    AndroidUpdateNotifier.showDownloadComplete(context, versionName, target.absolutePath)
+                } else {
+                    AndroidUpdateNotifier.showDownloadFailed(
                         context,
-                        "${context.packageName}.fileprovider",
-                        target,
+                        versionName,
+                        (result as? UpdateInstallResult.Failed)?.message.orEmpty(),
                     )
-                    val intent = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndTypeAndNormalize(uri, "application/vnd.android.package-archive")
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    context.startActivity(intent)
-                    UpdateInstallResult.Started
-                } catch (e: Exception) {
-                    UpdateInstallResult.Failed("无法启动系统安装程序：${e.message ?: "未知错误"}")
                 }
+                result
             }
         }
     }
@@ -244,7 +288,35 @@ private suspend fun downloadUpdateFile(
     }
 }
 
-private fun verifyUpdateApk(
+internal fun launchUpdateInstaller(context: Context, target: File): UpdateInstallResult = try {
+    val uri = FileProvider.getUriForFile(
+        context,
+        "${context.packageName}.fileprovider",
+        target,
+    )
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndTypeAndNormalize(uri, "application/vnd.android.package-archive")
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    context.startActivity(intent)
+    UpdateInstallResult.Started
+} catch (e: Exception) {
+    UpdateInstallResult.Failed("无法启动系统安装程序：${e.message ?: "未知错误"}")
+}
+
+private fun Context.findActivity(): Activity? {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return current as? Activity
+}
+
+private const val UPDATE_NOTIFICATION_PERMISSION_REQUEST = 8300
+
+internal fun verifyUpdateApk(
     context: android.content.Context,
     file: File,
     expectedVersionName: String,

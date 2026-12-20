@@ -39,6 +39,14 @@ data class AppSettings(
     val acceptedUserAgreementVersion: Int = 0,
     /** Accepted privacy policy version; 0 means not yet accepted. */
     val acceptedPrivacyPolicyVersion: Int = 0,
+    /** Whether the app checks for updates in the foreground and in the background. */
+    val autoUpdateCheck: Boolean = true,
+    /** Whether update checks include GitHub pre-releases. */
+    val updateBetaChannel: Boolean = false,
+    /** Last completed update check time in epoch milliseconds; 0 means never. */
+    val updateLastCheckAt: Long = 0L,
+    /** Release prompt key already shown to the user. */
+    val updatePromptedVersion: String = "",
 ) {
     val themeModeLabel: String
         get() = THEME_MODE_LABELS.getOrElse(normalizeThemeMode(themeMode)) { THEME_MODE_LABELS[0] }

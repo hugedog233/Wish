@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import android.widget.FrameLayout
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -77,7 +78,16 @@ actual fun PlatformCloudGachaView(
                 settings.userAgentString =
                     "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) " +
                         "Version/4.0 Chrome/120.0 Mobile Safari/537.36"
-                webChromeClient = WebChromeClient()
+                webChromeClient = object : WebChromeClient() {
+                    override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                        val message = consoleMessage?.message().orEmpty()
+                        if (message.startsWith(ANDROID_CAPTURE_PREFIX)) {
+                            report(message.removePrefix(ANDROID_CAPTURE_PREFIX))
+                            return true
+                        }
+                        return super.onConsoleMessage(consoleMessage)
+                    }
+                }
                 webViewClient = object : WebViewClient() {
                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                         super.onPageStarted(view, url, favicon)
@@ -87,6 +97,7 @@ actual fun PlatformCloudGachaView(
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
                         report(url)
+                        view?.evaluateJavascript(androidCaptureScript, null)
                     }
 
                     override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
@@ -139,6 +150,79 @@ actual fun PlatformCloudGachaView(
         },
     )
 }
+
+private const val ANDROID_CAPTURE_PREFIX = "WISH_CLOUD:"
+
+/** Mirrors the iOS hook set so SPA route changes and JS requests expose both Genshin/UGC links. */
+private const val androidCaptureScript = """
+(function(){
+  if (window.__wishCloudInstalled) return;
+  window.__wishCloudInstalled = true;
+  function report(u){
+    try {
+      if (typeof u === 'string' && u.indexOf('authkey') >= 0) {
+        console.log('WISH_CLOUD:' + u);
+      }
+    } catch(e) {}
+  }
+  var xopen = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function(method, url){
+    report(String(url));
+    return xopen.apply(this, arguments);
+  };
+  if (window.fetch) {
+    var fetchOrigin = window.fetch;
+    window.fetch = function(input){
+      try {
+        report(typeof input === 'string' ? input : (input && input.url) || '');
+      } catch(e) {}
+      return fetchOrigin.apply(this, arguments);
+    };
+  }
+  if (window.open) {
+    var openOrigin = window.open;
+    window.open = function(url){
+      report(String(url));
+      return openOrigin.apply(this, arguments);
+    };
+  }
+  try {
+    var setAttr = Element.prototype.setAttribute;
+    Element.prototype.setAttribute = function(name, value){
+      if (String(name).toLowerCase() === 'src') report(String(value));
+      return setAttr.apply(this, arguments);
+    };
+  } catch(e) {}
+  try {
+    var srcDesc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src');
+    if (srcDesc && srcDesc.set) {
+      Object.defineProperty(HTMLIFrameElement.prototype, 'src', {
+        get: function(){ return srcDesc.get.call(this); },
+        set: function(value){
+          report(String(value));
+          return srcDesc.set.call(this, value);
+        }
+      });
+    }
+  } catch(e) {}
+  try {
+    var push = history.pushState;
+    history.pushState = function(){
+      var result = push.apply(this, arguments);
+      report(String(location.href));
+      return result;
+    };
+    var replace = history.replaceState;
+    history.replaceState = function(){
+      var result = replace.apply(this, arguments);
+      report(String(location.href));
+      return result;
+    };
+    window.addEventListener('hashchange', function(){ report(String(location.href)); });
+    window.addEventListener('popstate', function(){ report(String(location.href)); });
+  } catch(e) {}
+})();
+"""
 
 /**
  * Keeps the Compose page in portrait while laying the WebView out as a landscape surface rotated

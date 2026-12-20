@@ -12,7 +12,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 
 /**
- * UIGF v4 / SRGF v1 / GIGF (UIGF v2-v3 JSON) import and UIGF v4 / SRGF v1 export.
+ * UIGF v4 / SRGF v1 / GIGF (UIGF v2-v3 JSON) import and UIGF v4 export.
  * Plain JSON elements keep compatibility with string or numeric identifiers from third-party tools.
  */
 object GachaCodec {
@@ -35,8 +35,9 @@ object GachaCodec {
 
         val gameBuckets = listOf("hk4e" to Game.GENSHIN, "hkrpg" to Game.STAR_RAIL, "nap" to Game.ZENLESS)
             .filter { root.containsKey(it.first) }
+        val hasUgcBucket = root.containsKey("hk4e_ugc")
         val version = info?.get("version")?.let { scalar(it) }
-        if (gameBuckets.isNotEmpty() || version?.startsWith("v4") == true) {
+        if (gameBuckets.isNotEmpty() || hasUgcBucket || version?.startsWith("v4") == true) {
             val profiles = mutableListOf<GachaProfile>()
             for ((bucket, game) in gameBuckets) {
                 val array = root[bucket]?.jsonArrayOrNull() ?: continue
@@ -53,6 +54,25 @@ object GachaCodec {
                         timezone = serverTz,
                         lang = lang,
                         records = records,
+                    )
+                }
+            }
+            val ugcArray = root["hk4e_ugc"]?.jsonArrayOrNull()
+            if (ugcArray != null) {
+                for (profileElement in ugcArray) {
+                    val profileObj = profileElement.jsonObjectOrNull() ?: continue
+                    val uid = scalar(profileObj["uid"]) ?: continue
+                    val serverTz = Servers.timeZoneDelta(Servers.detect(uid, Game.GENSHIN))
+                    val timezone = intScalar(profileObj["timezone"]) ?: serverTz
+                    val lang = scalar(profileObj["lang"]) ?: "zh-cn"
+                    val records = parseUgcRecords(profileObj["list"], timezone, serverTz)
+                    profiles += GachaProfile(
+                        uid = uid,
+                        game = Game.GENSHIN,
+                        timezone = serverTz,
+                        lang = lang,
+                        records = records,
+                        archive = GachaArchive.GENSHIN_UGC,
                     )
                 }
             }
@@ -111,18 +131,21 @@ object GachaCodec {
         profiles: List<GachaProfile>,
         appVersion: String,
         exportTimestamp: Long = nowMillis() / 1000,
-        previousFormat: String = "UIGF v4.1",
+        previousFormat: String = "UIGF v4.2",
+        version: String = "v4.2",
     ): String {
         val root = buildJsonObject {
             put("info", buildJsonObject {
                 put("export_app", "Wish")
                 put("export_app_version", appVersion)
                 put("export_timestamp", exportTimestamp.toString())
-                put("version", "v4.1")
+                put("version", version)
                 put("previous_format", previousFormat)
             })
             for ((bucket, game) in listOf("hk4e" to Game.GENSHIN, "hkrpg" to Game.STAR_RAIL, "nap" to Game.ZENLESS)) {
-                val gameProfiles = profiles.filter { it.game == game }
+                val gameProfiles = profiles.filter {
+                    it.archive == GachaArchive.MAIN && it.game == game
+                }
                 if (gameProfiles.isEmpty()) continue
                 put(bucket, buildJsonArray {
                     for (profile in gameProfiles) {
@@ -140,32 +163,26 @@ object GachaCodec {
                     }
                 })
             }
-        }
-        return prettyJson.encodeToString(JsonElement.serializer(), root)
-    }
-
-    fun exportSrgfV1(
-        profile: GachaProfile,
-        appVersion: String,
-        exportTimestamp: Long = nowMillis() / 1000,
-    ): String {
-        require(profile.game == Game.STAR_RAIL) { "SRGF v1 仅支持星穹铁道" }
-        val serverTz = Servers.timeZoneDelta(Servers.detect(profile.uid, Game.STAR_RAIL))
-        val root = buildJsonObject {
-            put("info", buildJsonObject {
-                put("uid", profile.uid)
-                put("lang", profile.lang)
-                put("region_time_zone", serverTz)
-                put("export_timestamp", exportTimestamp.toString())
-                put("export_app", "Wish")
-                put("export_app_version", appVersion)
-                put("srgf_version", "v1.0")
-            })
-            put("list", buildJsonArray {
-                for (record in sortedForExport(profile.records)) {
-                    add(recordToUigfJson(Game.STAR_RAIL, record))
+            if (version == "v4.2") {
+                val ugcProfiles = profiles.filter { it.archive == GachaArchive.GENSHIN_UGC }
+                if (ugcProfiles.isNotEmpty()) {
+                    put("hk4e_ugc", buildJsonArray {
+                        for (profile in ugcProfiles) {
+                            val serverTz = Servers.timeZoneDelta(Servers.detect(profile.uid, Game.GENSHIN))
+                            add(buildJsonObject {
+                                put("uid", profile.uid)
+                                put("lang", profile.lang)
+                                put("timezone", serverTz)
+                                put("list", buildJsonArray {
+                                    for (record in sortedForExport(profile.records)) {
+                                        add(recordToUgcJson(record))
+                                    }
+                                })
+                            })
+                        }
+                    })
                 }
-            })
+            }
         }
         return prettyJson.encodeToString(JsonElement.serializer(), root)
     }
@@ -175,6 +192,52 @@ object GachaCodec {
             compareBy<GachaRecord> { GachaTime.toMillis(it.time, 8) }
                 .thenBy { it.id.toLongOrNull() ?: Long.MAX_VALUE },
         )
+
+    private fun recordToUgcJson(record: GachaRecord): JsonObject = buildJsonObject {
+        put("id", record.id)
+        put("schedule_id", record.scheduleId.orEmpty())
+        put("item_type", record.itemType?.takeIf { it.isNotBlank() } ?: UgcGachaMeta.typeLabel(record.itemId).orEmpty())
+        put("item_id", record.itemId)
+        put("item_name", UgcGachaMeta.localizedName(record.itemId) ?: record.name.orEmpty())
+        put("rank_type", record.rankType.toString())
+        put("time", record.time)
+        put("op_gacha_type", record.gachaType)
+    }
+
+    private fun parseUgcRecords(
+        element: JsonElement?,
+        importedTimezone: Int,
+        serverTimezone: Int,
+    ): List<GachaRecord> {
+        val array = element?.jsonArrayOrNull() ?: return emptyList()
+        return array.mapNotNull { parseUgcRecord(it, importedTimezone, serverTimezone) }
+    }
+
+    private fun parseUgcRecord(
+        element: JsonElement,
+        importedTimezone: Int,
+        serverTimezone: Int,
+    ): GachaRecord? {
+        val obj = element.jsonObjectOrNull() ?: return null
+        val id = scalar(obj["id"])?.takeIf { it.isNotBlank() } ?: return null
+        val opType = scalar(obj["op_gacha_type"]) ?: return null
+        val itemId = scalar(obj["item_id"]) ?: ""
+        val rawTime = scalar(obj["time"]) ?: return null
+        val time = GachaTime.shift(rawTime, importedTimezone, serverTimezone) ?: rawTime
+        val rawRank = intScalar(obj["rank_type"]) ?: UgcGachaMeta.rank(itemId) ?: 3
+        return GachaRecord(
+            id = id,
+            gachaType = opType,
+            itemId = itemId,
+            itemType = scalar(obj["item_type"]) ?: UgcGachaMeta.typeLabel(itemId),
+            name = scalar(obj["item_name"]) ?: scalar(obj["name"]),
+            rankType = rawRank.coerceIn(2, 5),
+            time = time,
+            gachaId = "0",
+            count = 1,
+            scheduleId = scalar(obj["schedule_id"]),
+        )
+    }
 
     private fun recordToUigfJson(game: Game, record: GachaRecord): JsonObject = buildJsonObject {
         put("count", record.count.toString())
